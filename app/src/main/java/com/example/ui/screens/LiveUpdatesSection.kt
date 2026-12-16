@@ -48,6 +48,8 @@ import com.example.BuildConfig
 import com.example.ota.DynamicOtaSkill
 import com.example.ota.LiveOtaConfigManager
 import com.example.ota.LiveOtaState
+import com.example.ui.components.StitchMenuAction
+import com.example.ui.components.StitchOverflowMenu
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalBabluColors
 import java.util.UUID
@@ -333,13 +335,36 @@ fun LiveUpdatesAndSkillsSection(
                                         )
                                     }
                                 }
-                                IconButton(onClick = { onDeleteLiveSkill(skill.id) }) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Delete,
-                                        contentDescription = "Delete skill ${skill.title}",
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                }
+                                StitchOverflowMenu(
+                                    testTag = "live_skill_more_${skill.id}",
+                                    contentDescription = "Options for ${skill.title}",
+                                    actions = buildList {
+                                        if (skill.triggerPhrase.isNotBlank()) {
+                                            add(
+                                                StitchMenuAction(
+                                                    label = "Run Skill Now",
+                                                    icon = Icons.Outlined.PlayArrow,
+                                                    onClick = { onRunLiveSkill(skill) }
+                                                )
+                                            )
+                                            add(
+                                                StitchMenuAction(
+                                                    label = "Copy Trigger Phrase",
+                                                    icon = Icons.Rounded.ContentCopy,
+                                                    onClick = { clipboard.setText(AnnotatedString(skill.triggerPhrase)) }
+                                                )
+                                            )
+                                        }
+                                        add(
+                                            StitchMenuAction(
+                                                label = "Delete Skill",
+                                                icon = Icons.Outlined.Delete,
+                                                isDestructive = true,
+                                                onClick = { onDeleteLiveSkill(skill.id) }
+                                            )
+                                        )
+                                    }
+                                )
                             }
                         }
                     }

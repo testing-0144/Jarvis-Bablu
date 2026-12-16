@@ -43,21 +43,44 @@ object ApiKeyClassifier {
         ProviderPreset("together", "Together", ProviderType.CUSTOM, "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo")
     )
 
-    private val envAssignRegex = Regex("^[A-Za-z_][A-Za-z0-9_]{1,40}=\\s*(.+)$")
+    private val envAssignRegex = Regex("^[A-Za-z_][A-Za-z0-9_]{1,40}\\s*=\\s*(.+)$")
+    private val embeddedKnownKeyRegex = Regex(
+        "(?<![A-Za-z0-9_-])(" +
+            "AIza[0-9A-Za-z_-]{10,}|" +
+            "sk-ant-[0-9A-Za-z_-]{10,}|" +
+            "sk-or-(?:v1-)?[0-9A-Za-z_-]{10,}|" +
+            "tgp_v1_[0-9A-Za-z_-]{10,}|" +
+            "fw_[0-9A-Za-z_-]{10,}|" +
+            "gsk_[0-9A-Za-z_-]{10,}|" +
+            "xai-[0-9A-Za-z_-]{10,}|" +
+            "pplx-[0-9A-Za-z_-]{10,}|" +
+            "hf_[0-9A-Za-z_-]{10,}|" +
+            "csk-[0-9A-Za-z_-]{10,}|" +
+            "nvapi-[0-9A-Za-z_-]{10,}|" +
+            "sk-(?:proj-|svcacct-)?[0-9A-Za-z_-]{10,}" +
+            ")"
+    )
+    private val uuidRegex = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
     fun sanitizeKey(raw: String): String {
-        var s = raw.trim()
-            .trim('"', '\'', '`')
-            .replace("\n", "")
-            .replace("\r", "")
-            .replace("\t", "")
+        var s = raw
+            .replace("\u200B", "")
+            .replace("\u200C", "")
+            .replace("\u200D", "")
+            .replace("\uFEFF", "")
+            .replace("\u00AD", "")
+            .replace("\u00A0", " ")
+            .replace("\n", " ")
+            .replace("\r", " ")
+            .replace("\t", " ")
             .trim()
+            .trim('"', '\'', '`', ',', ';')
 
         val envMatch = envAssignRegex.find(s)
         if (envMatch != null) {
             val lhs = s.substringBefore('=').uppercase()
             if (lhs.contains("KEY") || lhs.contains("TOKEN") || lhs.contains("SECRET") || lhs.contains("API")) {
-                s = envMatch.groupValues[1].trim().trim('"', '\'', '`')
+                s = envMatch.groupValues[1].trim().trim('"', '\'', '`', ',', ';')
             }
         }
 
@@ -67,7 +90,16 @@ object ApiKeyClassifier {
         if (s.startsWith("Bearer ", ignoreCase = true)) {
             s = s.substring(7).trim()
         }
-        return s.trim('"', '\'', '`').trim()
+
+        // If user pasted a sentence, JSON snippet, or URL (e.g. "My key: AIza..." or "...?key=AIza..."), extract the key token
+        if (s.any { it.isWhitespace() || it == '=' || it == ':' || it == '/' || it == '?' }) {
+            embeddedKnownKeyRegex.find(s)?.let { match ->
+                return match.groupValues[1]
+            }
+        }
+
+        return s.replace(Regex("\\s+"), "")
+            .trim('"', '\'', '`', ',', ';')
     }
 
     fun detect(rawKey: String): DetectedProviderSpec? {
@@ -97,6 +129,18 @@ object ApiKeyClassifier {
                 serviceName = "OpenRouter",
                 defaultBaseUrl = "https://openrouter.ai/api/v1",
                 defaultModel = "openai/gpt-4o-mini"
+            )
+            k.startsWith("tgp_v1_") -> DetectedProviderSpec(
+                providerType = ProviderType.CUSTOM,
+                serviceName = "Together AI",
+                defaultBaseUrl = "https://api.together.xyz/v1",
+                defaultModel = "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+            )
+            k.startsWith("fw_") -> DetectedProviderSpec(
+                providerType = ProviderType.CUSTOM,
+                serviceName = "Fireworks AI",
+                defaultBaseUrl = "https://api.fireworks.ai/inference/v1",
+                defaultModel = "accounts/fireworks/models/llama-v3p3-70b-instruct"
             )
             k.startsWith("xai-") -> DetectedProviderSpec(
                 providerType = ProviderType.CUSTOM,
@@ -134,6 +178,12 @@ object ApiKeyClassifier {
                 defaultBaseUrl = "https://api.openai.com/v1",
                 defaultModel = "gpt-4o-mini"
             )
+            uuidRegex.matches(k) -> DetectedProviderSpec(
+                providerType = ProviderType.CUSTOM,
+                serviceName = "SambaNova",
+                defaultBaseUrl = "https://api.sambanova.ai/v1",
+                defaultModel = "Meta-Llama-3.3-70B-Instruct"
+            )
             else -> null
         }
     }
@@ -158,6 +208,38 @@ object ApiKeyClassifier {
             u.contains("generativelanguage.googleapis.com") -> "gemini-2.5-flash"
             else -> "local-model"
         }
+    }
+
+    /**
+     * Estimates real USD cost based on the active API service & model's input/output rates (per 1K tokens).
+     */
+    fun estimateCostUsd(
+        providerLabel: String,
+        model: String,
+        inputTokens: Int,
+        outputTokens: Int
+    ): Double {
+        val p = providerLabel.lowercase()
+        val m = model.lowercase()
+        val (inPer1k, outPer1k) = when {
+            p.contains("custom") || m.contains("local") || p.contains("offline") -> 0.0 to 0.0
+            m.contains("gemini-2.5-pro") || m.contains("gemini-1.5-pro") -> 0.00125 to 0.00500
+            m.contains("gemini-2.0-flash-lite") -> 0.000075 to 0.00030
+            p.contains("gemini") || m.contains("gemini") -> 0.00015 to 0.00060
+            m.contains("gpt-4o-mini") -> 0.00015 to 0.00060
+            m.contains("gpt-4o") || m.contains("gpt-4.1") -> 0.00250 to 0.01000
+            m.contains("claude-3-5-sonnet") || m.contains("claude-3-7") || m.contains("sonnet") -> 0.00300 to 0.01500
+            p.contains("claude") || m.contains("haiku") -> 0.00080 to 0.00400
+            p.contains("groq") -> 0.00059 to 0.00079
+            p.contains("deepseek") || m.contains("deepseek") -> 0.00027 to 0.00110
+            p.contains("xai") || m.contains("grok") -> 0.00200 to 0.01000
+            p.contains("mistral") || m.contains("mistral") -> 0.00020 to 0.00060
+            p.contains("cerebras") -> 0.00010 to 0.00010
+            else -> 0.00040 to 0.00120
+        }
+        val inCost = (inputTokens.coerceAtLeast(0) / 1000.0) * inPer1k
+        val outCost = (outputTokens.coerceAtLeast(0) / 1000.0) * outPer1k
+        return inCost + outCost
     }
 
     /**

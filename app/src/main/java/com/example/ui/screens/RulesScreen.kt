@@ -23,10 +23,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PhoneDisabled
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.MyLocation
@@ -62,6 +66,8 @@ import com.example.data.local.AssistantPreferences
 import com.example.data.local.LocationRuleEntity
 import com.example.model.LocationMode
 import com.example.model.SpeakerRole
+import com.example.ui.components.StitchMenuAction
+import com.example.ui.components.StitchOverflowMenu
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalBabluColors
 import java.util.UUID
@@ -77,6 +83,8 @@ fun RulesScreen(
     isNotificationListenerEnabled: Boolean,
     onUpsertRule: (LocationRuleEntity) -> Unit,
     onApplyRuleNow: (LocationRuleEntity) -> Unit,
+    onDeleteRule: (String) -> Unit = {},
+    onDuplicateRule: (LocationRuleEntity) -> Unit = {},
     onSetLocationMode: (LocationMode) -> Unit,
     onSyncGeofences: () -> Unit,
     onRequestCallScreeningRole: () -> Unit,
@@ -85,6 +93,7 @@ fun RulesScreen(
     val ext = LocalBabluColors.current
     val isOwner = prefs.speakerRole == SpeakerRole.OWNER
     var showAddDialog by remember { mutableStateOf(false) }
+    var editingRule by remember { mutableStateOf<LocationRuleEntity?>(null) }
 
     val locationPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -105,7 +114,7 @@ fun RulesScreen(
             // Stitch Geofence Radar Hero Header
             item {
                 Card(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     border = BorderStroke(1.dp, ext.divider),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     modifier = Modifier.fillMaxWidth()
@@ -113,7 +122,7 @@ fun RulesScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(132.dp)
+                            .height(136.dp)
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.img_rules_map_1797357257769),
@@ -139,12 +148,30 @@ fun RulesScreen(
                                 .padding(16.dp),
                             verticalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "MODE: ${prefs.locationMode.label.uppercase()} • $geofenceStatus",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                color = ext.goldAccent
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "MODE: ${prefs.locationMode.label.uppercase()} • $geofenceStatus",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = ext.goldAccent,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                StitchOverflowMenu(
+                                    contentDescription = "Rules menu",
+                                    testTag = "rules_more_menu",
+                                    tint = Color(0xFFE6EDF7),
+                                    actions = listOf(
+                                        StitchMenuAction("Add New Rule", Icons.Rounded.Add, onClick = { if (isOwner) showAddDialog = true }),
+                                        StitchMenuAction("Sync Geofences Now", Icons.Rounded.MyLocation, onClick = onSyncGeofences),
+                                        StitchMenuAction("Call Screening Role", Icons.Outlined.PhoneDisabled, onClick = onRequestCallScreeningRole),
+                                        StitchMenuAction("Notification Access", Icons.Outlined.NotificationsOff, onClick = onOpenNotificationListenerSettings)
+                                    )
+                                )
+                            }
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     text = "Geofence & Mode Rules",
@@ -259,7 +286,7 @@ fun RulesScreen(
             items(rules, key = { it.id }) { rule ->
                 val isMasjid = rule.modeKey == "masjid"
                 Card(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = if (rule.isActive) {
                         BorderStroke(1.5.dp, if (isMasjid) ext.goldAccent else MaterialTheme.colorScheme.primary)
@@ -310,14 +337,28 @@ fun RulesScreen(
                                     )
                                 }
                             }
-                            Switch(
-                                checked = rule.isActive,
-                                enabled = isOwner,
-                                onCheckedChange = { checked ->
-                                    onUpsertRule(rule.copy(isActive = checked))
-                                },
-                                modifier = Modifier.testTag("rule_toggle_${rule.id}")
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Switch(
+                                    checked = rule.isActive,
+                                    enabled = isOwner,
+                                    onCheckedChange = { checked ->
+                                        onUpsertRule(rule.copy(isActive = checked))
+                                    },
+                                    modifier = Modifier.testTag("rule_toggle_${rule.id}")
+                                )
+                                if (isOwner) {
+                                    StitchOverflowMenu(
+                                        contentDescription = "Rule actions for ${rule.name}",
+                                        testTag = "rule_more_${rule.id}",
+                                        actions = listOf(
+                                            StitchMenuAction("Apply Rule Now", Icons.Outlined.PlayArrow, onClick = { onApplyRuleNow(rule) }),
+                                            StitchMenuAction("Edit Place & Radius", Icons.Outlined.Edit, onClick = { editingRule = rule }),
+                                            StitchMenuAction("Duplicate Rule", Icons.Outlined.ContentCopy, onClick = { onDuplicateRule(rule) }),
+                                            StitchMenuAction("Delete Rule", Icons.Outlined.DeleteOutline, isDestructive = true, onClick = { onDeleteRule(rule.id) })
+                                        )
+                                    )
+                                }
+                            }
                         }
 
                         FlowRow(
@@ -337,7 +378,7 @@ fun RulesScreen(
                                 label = { Text(if (rule.silenceNotifications) "Silence Notifs" else "Normal Notifs") }
                             )
                             AssistChip(
-                                onClick = {},
+                                onClick = { if (isOwner) editingRule = rule },
                                 label = { Text("Vol ${rule.volumePercent}%") }
                             )
                         }
@@ -382,15 +423,21 @@ fun RulesScreen(
         }
     }
 
-    if (showAddDialog) {
-        var name by remember { mutableStateOf("") }
-        var latText by remember { mutableStateOf("19.0760") }
-        var lngText by remember { mutableStateOf("72.8777") }
-        var radius by remember { mutableStateOf("120") }
-        var timeWindow by remember { mutableStateOf("08:00 - 22:00") }
+    if (showAddDialog || editingRule != null) {
+        val target = editingRule
+        var name by remember(target) { mutableStateOf(target?.name ?: "") }
+        var latText by remember(target) { mutableStateOf(target?.latitude?.toString() ?: "19.0760") }
+        var lngText by remember(target) { mutableStateOf(target?.longitude?.toString() ?: "72.8777") }
+        var radius by remember(target) { mutableStateOf(target?.radiusMeters?.toString() ?: "120") }
+        var volText by remember(target) { mutableStateOf(target?.volumePercent?.toString() ?: "40") }
+        var timeWindow by remember(target) { mutableStateOf(target?.timeWindow ?: "08:00 - 22:00") }
+
         AlertDialog(
-            onDismissRequest = { showAddDialog = false },
-            title = { Text("Add Custom Geofence Rule") },
+            onDismissRequest = {
+                showAddDialog = false
+                editingRule = null
+            },
+            title = { Text(if (target == null) "Add Custom Geofence Rule" else "Edit Rule: ${target.name}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -415,12 +462,22 @@ fun RulesScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    OutlinedTextField(
-                        value = radius,
-                        onValueChange = { radius = it.filter { c -> c.isDigit() } },
-                        label = { Text("Radius (meters)") },
-                        singleLine = true
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = radius,
+                            onValueChange = { radius = it.filter { c -> c.isDigit() } },
+                            label = { Text("Radius (m)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = volText,
+                            onValueChange = { volText = it.filter { c -> c.isDigit() } },
+                            label = { Text("Volume %") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     OutlinedTextField(
                         value = timeWindow,
                         onValueChange = { timeWindow = it },
@@ -435,29 +492,35 @@ fun RulesScreen(
                         if (name.isNotBlank()) {
                             onUpsertRule(
                                 LocationRuleEntity(
-                                    id = "custom_${UUID.randomUUID().toString().take(6)}",
+                                    id = target?.id ?: "custom_${UUID.randomUUID().toString().take(6)}",
                                     name = name.trim(),
-                                    modeKey = "custom",
-                                    latitude = latText.toDoubleOrNull() ?: 19.0760,
-                                    longitude = lngText.toDoubleOrNull() ?: 72.8777,
+                                    modeKey = target?.modeKey ?: "custom",
+                                    latitude = latText.toDoubleOrNull() ?: (target?.latitude ?: 19.0760),
+                                    longitude = lngText.toDoubleOrNull() ?: (target?.longitude ?: 72.8777),
                                     radiusMeters = radius.toIntOrNull()?.coerceIn(30, 5000) ?: 120,
                                     timeWindow = timeWindow.ifBlank { "All day" },
-                                    dndOn = false,
-                                    rejectCallsAutoReply = false,
-                                    silenceNotifications = true,
-                                    volumePercent = 40,
-                                    isActive = true
+                                    dndOn = target?.dndOn ?: false,
+                                    rejectCallsAutoReply = target?.rejectCallsAutoReply ?: false,
+                                    silenceNotifications = target?.silenceNotifications ?: true,
+                                    volumePercent = (volText.toIntOrNull() ?: 40).coerceIn(0, 100),
+                                    isActive = target?.isActive ?: true
                                 )
                             )
                         }
                         showAddDialog = false
+                        editingRule = null
                     }
                 ) {
                     Text("Save")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) { Text("Cancel") }
+                TextButton(
+                    onClick = {
+                        showAddDialog = false
+                        editingRule = null
+                    }
+                ) { Text("Cancel") }
             }
         )
     }

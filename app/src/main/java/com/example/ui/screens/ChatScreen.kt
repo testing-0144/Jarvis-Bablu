@@ -40,10 +40,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
@@ -53,6 +55,9 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.outlined.Summarize
+import androidx.compose.material.icons.outlined.Toll
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
@@ -65,7 +70,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -81,7 +85,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -90,6 +97,8 @@ import com.example.data.local.AssistantPreferences
 import com.example.data.local.ChatMessageEntity
 import com.example.files.IndexedSafItem
 import com.example.model.ToolName
+import com.example.ui.components.StitchMenuAction
+import com.example.ui.components.StitchOverflowMenu
 import com.example.ui.components.WhatsAppGlyph
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalBabluColors
@@ -102,12 +111,22 @@ fun ChatScreen(
     isThinking: Boolean,
     streamingReply: String = "",
     isListening: Boolean,
+    effectiveProviderLabel: String = prefs.activeProvider.label,
+    monthlyTokensUsed: Long = 0L,
     onSendMessage: (text: String, attachmentUri: Uri?, attachmentName: String?) -> Unit,
     onConfirmTool: (ChatMessageEntity) -> Unit,
     onCancelTool: (ChatMessageEntity) -> Unit,
     onStartVoice: () -> Unit,
     onStopVoice: () -> Unit,
     onClearChat: () -> Unit,
+    onDeleteMessage: (Long) -> Unit = {},
+    onCopyMessage: (String) -> Unit = {},
+    onSpeakMessage: (String) -> Unit = {},
+    onShareMessage: (String) -> Unit = {},
+    onExportTranscript: () -> Unit = {},
+    onSyncOtaNow: () -> Unit = {},
+    onOpenDashboard: () -> Unit = {},
+    onToggleSilentMode: () -> Unit = {},
     onSaveSafFolder: (Uri) -> Unit,
     onSearchSafFiles: (String) -> Unit,
     onSummarizeSafItem: (IndexedSafItem) -> Unit,
@@ -162,52 +181,62 @@ fun ChatScreen(
                 .fillMaxSize()
                 .imePadding()
         ) {
-            // Top bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            // Google Stitch Top Header with Real-Time Token Pill & 3-Dot Menu
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, ext.divider),
+                shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column {
-                    Text(
-                        text = "${prefs.assistantName} Chat",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = "${prefs.activeMode.label} • ${prefs.activeProvider.label}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilledTonalButton(
-                        onClick = {
-                            showFilesPanel = !showFilesPanel
-                            if (showFilesPanel && prefs.safFolderUri.isNotBlank()) {
-                                onSearchSafFiles(safSearchQuery)
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .height(44.dp)
-                            .testTag("chat_files_drawer_button")
-                    ) {
-                        Icon(Icons.Outlined.FolderOpen, contentDescription = "SAF files", modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Files")
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${prefs.assistantName} Chat",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "${prefs.activeMode.label} • $effectiveProviderLabel • ${formatCompactCount(monthlyTokensUsed)} tok",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
-                    IconButton(
-                        onClick = onClearChat,
-                        modifier = Modifier.testTag("clear_chat_button")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = "Clear chat history"
+                        FilledTonalButton(
+                            onClick = {
+                                showFilesPanel = !showFilesPanel
+                                if (showFilesPanel && prefs.safFolderUri.isNotBlank()) {
+                                    onSearchSafFiles(safSearchQuery)
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .height(42.dp)
+                                .testTag("chat_files_drawer_button")
+                        ) {
+                            Icon(Icons.Outlined.FolderOpen, contentDescription = "SAF files", modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Files")
+                        }
+                        StitchOverflowMenu(
+                            contentDescription = "Chat options",
+                            testTag = "chat_more_menu",
+                            actions = listOf(
+                                StitchMenuAction("Export / Share Transcript", Icons.Outlined.Share, onClick = onExportTranscript),
+                                StitchMenuAction("Token & API Breakdown", Icons.Outlined.Toll, onClick = onOpenDashboard),
+                                StitchMenuAction("Toggle Voice / Silent Mode", Icons.Outlined.VolumeOff, onClick = onToggleSilentMode),
+                                StitchMenuAction("Sync Live Skills Now", Icons.Outlined.CloudSync, onClick = onSyncOtaNow),
+                                StitchMenuAction("Clear Chat History", Icons.Outlined.DeleteOutline, isDestructive = true, onClick = onClearChat)
+                            )
                         )
                     }
                 }
@@ -368,19 +397,28 @@ fun ChatScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (messages.isEmpty()) {
                     item {
                         Card(
-                            shape = RoundedCornerShape(20.dp),
-                            border = BorderStroke(1.dp, ext.divider),
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
-                                modifier = Modifier.padding(20.dp),
+                                modifier = Modifier
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                                    .padding(20.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
@@ -389,7 +427,7 @@ fun ChatScreen(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "Hindi, Hinglish, Urdu, Kannada ya English mein bolein ya type karein. Offline mein call, SMS, open app, DND, volume aur SAF file summary kaam karta hai.",
+                                    text = "Hindi, Hinglish, Urdu, Kannada ya English mein bolein ya type karein. Har reply ke saath live token & cost telemetry aur 3-dot quick actions milenge.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -410,14 +448,19 @@ fun ChatScreen(
                         horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(
+                                topStart = 20.dp,
+                                topEnd = 20.dp,
+                                bottomStart = if (isUser) 20.dp else 6.dp,
+                                bottomEnd = if (isUser) 6.dp else 20.dp
+                            ),
                             border = if (isUser) null else BorderStroke(1.dp, ext.divider),
                             color = if (isUser) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                             modifier = Modifier.widthIn(max = 520.dp)
                         ) {
                             Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 if (!msg.attachmentUri.isNullOrBlank()) {
                                     AsyncImage(
@@ -426,21 +469,50 @@ fun ChatScreen(
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .padding(end = 8.dp)
                                             .height(150.dp)
                                             .clip(RoundedCornerShape(14.dp))
                                     )
                                 }
-                                Text(
-                                    text = msg.content,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                )
-                                if (!isUser && !msg.providerUsed.isNullOrBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
                                     Text(
-                                        text = msg.providerUsed,
+                                        text = msg.content,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(top = 2.dp)
+                                    )
+                                    StitchOverflowMenu(
+                                        contentDescription = "Message actions",
+                                        testTag = "chat_msg_more_${msg.id}",
+                                        tint = if (isUser) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        actions = listOf(
+                                            StitchMenuAction("Copy", Icons.Outlined.ContentCopy, onClick = { onCopyMessage(msg.content) }),
+                                            StitchMenuAction("Speak Aloud", Icons.Outlined.VolumeUp, onClick = { onSpeakMessage(msg.content) }),
+                                            StitchMenuAction("Share", Icons.Outlined.Share, onClick = { onShareMessage(msg.content) }),
+                                            StitchMenuAction("Ask Follow-up", Icons.AutoMirrored.Rounded.Reply, onClick = {
+                                                inputText = "Iske baare mein aur batao: \"${msg.content.take(70)}\"\n"
+                                            }),
+                                            StitchMenuAction("Delete Message", Icons.Outlined.DeleteOutline, isDestructive = true, onClick = { onDeleteMessage(msg.id) })
+                                        )
+                                    )
+                                }
+                                if (!isUser && !msg.providerUsed.isNullOrBlank()) {
+                                    val metaParts = buildList {
+                                        add(msg.providerUsed)
+                                        if (!msg.modelUsed.isNullOrBlank()) add(msg.modelUsed)
+                                        if (msg.tokensUsed > 0) add("${msg.tokensUsed} tok")
+                                    }.joinToString(" • ")
+                                    Text(
+                                        text = metaParts,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFontFamily,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (msg.tokensUsed > 0) ext.goldAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(bottom = 4.dp)
                                     )
                                 }
                             }
@@ -488,7 +560,7 @@ fun ChatScreen(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "LIVE • ${prefs.activeProvider.label}",
+                                        text = "LIVE • $effectiveProviderLabel",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         color = MaterialTheme.colorScheme.primary
@@ -545,79 +617,85 @@ fun ChatScreen(
                             onClick = {
                                 attachedUri = null
                                 attachedName = null
-                            },
-                            modifier = Modifier.size(32.dp)
+                            }
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Remove attachment", modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Close, contentDescription = "Remove attachment", modifier = Modifier.size(18.dp))
                         }
                     }
                 }
             }
 
-            // Input Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // Stitch Elevated Input Dock
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, ext.divider),
+                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                IconButton(
-                    onClick = {
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    modifier = Modifier.testTag("chat_attach_photo_button")
-                ) {
-                    Icon(Icons.Outlined.PhotoLibrary, contentDescription = "Attach photo")
-                }
-
-                IconButton(
-                    onClick = { filePicker.launch(arrayOf("*/*")) },
-                    modifier = Modifier.testTag("chat_attach_file_button")
-                ) {
-                    Icon(Icons.Outlined.Folder, contentDescription = "Attach file")
-                }
-
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    placeholder = { Text("Bolo ya likho...") },
-                    maxLines = 3,
-                    shape = RoundedCornerShape(20.dp),
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("chat_message_input")
-                )
-
-                IconButton(
-                    onClick = {
-                        if (isListening) onStopVoice() else onStartVoice()
-                    },
-                    modifier = Modifier.testTag("chat_mic_button")
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                        contentDescription = if (isListening) "Stop listening" else "Voice input",
-                        tint = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                    )
-                }
+                    IconButton(
+                        onClick = {
+                            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier.testTag("chat_attach_photo_button")
+                    ) {
+                        Icon(Icons.Outlined.PhotoLibrary, contentDescription = "Attach photo")
+                    }
 
-                IconButton(
-                    onClick = {
-                        if (inputText.isNotBlank() || attachedUri != null) {
-                            onSendMessage(inputText, attachedUri, attachedName)
-                            inputText = ""
-                            attachedUri = null
-                            attachedName = null
-                        }
-                    },
-                    modifier = Modifier.testTag("chat_send_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Send message",
-                        tint = MaterialTheme.colorScheme.primary
+                    IconButton(
+                        onClick = { filePicker.launch(arrayOf("*/*")) },
+                        modifier = Modifier.testTag("chat_attach_file_button")
+                    ) {
+                        Icon(Icons.Outlined.Folder, contentDescription = "Attach file")
+                    }
+
+                    OutlinedTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it },
+                        placeholder = { Text("Bolo ya likho...") },
+                        maxLines = 3,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("chat_message_input")
                     )
+
+                    IconButton(
+                        onClick = {
+                            if (isListening) onStopVoice() else onStartVoice()
+                        },
+                        modifier = Modifier.testTag("chat_mic_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                            contentDescription = if (isListening) "Stop listening" else "Voice input",
+                            tint = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            if (inputText.isNotBlank() || attachedUri != null) {
+                                onSendMessage(inputText, attachedUri, attachedName)
+                                inputText = ""
+                                attachedUri = null
+                                attachedName = null
+                            }
+                        },
+                        modifier = Modifier.testTag("chat_send_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "Send message",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }
@@ -627,7 +705,7 @@ fun ChatScreen(
 @Composable
 private fun ToolConfirmationCard(
     message: ChatMessageEntity,
-    successColor: androidx.compose.ui.graphics.Color,
+    successColor: Color,
     onConfirm: () -> Unit,
     onCancel: () -> Unit
 ) {

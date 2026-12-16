@@ -124,6 +124,8 @@ private fun BabluMainShell(
     val todayTokens by viewModel.todayTokens.collectAsStateWithLifecycle()
     val monthlyCostUsd by viewModel.monthlyCostUsd.collectAsStateWithLifecycle()
     val providerBreakdown by viewModel.providerBreakdown.collectAsStateWithLifecycle()
+    val modelBreakdown by viewModel.modelBreakdown.collectAsStateWithLifecycle()
+    val recentTokenUsage by viewModel.recentTokenUsage.collectAsStateWithLifecycle()
     val todayCommands by viewModel.todayCommands.collectAsStateWithLifecycle()
     val todayCalls by viewModel.todayCalls.collectAsStateWithLifecycle()
     val todayMessages by viewModel.todayMessages.collectAsStateWithLifecycle()
@@ -295,18 +297,26 @@ private fun BabluMainShell(
                     }
                 }
 
+                val effectiveProvider = keys.effectiveActiveProvider(prefs.activeProvider)
+                val effectiveLabel = if (effectiveProvider == com.example.model.ProviderType.CUSTOM) {
+                    com.example.brain.ApiKeyClassifier.detect(keys.customApiKey)?.serviceName ?: effectiveProvider.label
+                } else {
+                    effectiveProvider?.label ?: prefs.activeProvider.label
+                }
+                val activeProviderMatches = modelBreakdown.filter { m ->
+                    m.provider.equals(effectiveLabel, ignoreCase = true) ||
+                        effectiveLabel.contains(m.provider, ignoreCase = true) ||
+                        m.provider.contains(effectiveLabel, ignoreCase = true)
+                }
+                val activeApiTokensUsed = activeProviderMatches.sumOf { it.totalTokens }
+                val activeApiCostUsd = activeProviderMatches.sumOf { it.totalUsd }
+
                 NavHost(
                     navController = navController,
                     startDestination = HomeRoute,
                     modifier = Modifier.weight(1f)
                 ) {
                     composable<HomeRoute> {
-                        val effectiveProvider = keys.effectiveActiveProvider(prefs.activeProvider)
-                        val effectiveLabel = if (effectiveProvider == com.example.model.ProviderType.CUSTOM) {
-                            com.example.brain.ApiKeyClassifier.detect(keys.customApiKey)?.serviceName ?: effectiveProvider.label
-                        } else {
-                            effectiveProvider?.label ?: prefs.activeProvider.label
-                        }
                         HomeScreen(
                             prefs = prefs,
                             orbState = orbState,
@@ -318,6 +328,8 @@ private fun BabluMainShell(
                             hasActiveKey = keys.hasAnyOnlineLlmKey(),
                             effectiveProviderLabel = effectiveLabel,
                             monthlyTokensUsed = monthlyTokens,
+                            activeApiTokensUsed = activeApiTokensUsed,
+                            activeApiCostUsd = activeApiCostUsd,
                             onHoldTalkStart = { viewModel.startVoiceCapture() },
                             onHoldTalkStop = { viewModel.stopVoiceCapture() },
                             onToggleWakeWord = { viewModel.toggleWakeWord(it) },
@@ -336,7 +348,20 @@ private fun BabluMainShell(
                             onOpenSettings = { navigateToTab(SettingsRoute) },
                             onOpenStudio = { tabIndex ->
                                 navController.navigate(StudioRoute(initialTab = tabIndex))
-                            }
+                            },
+                            onTestActiveApi = { viewModel.runLiveApiProbeToBanner() },
+                            onSyncOtaNow = {
+                                viewModel.syncLiveOtaNow(
+                                    liveOtaState.manifestUrl,
+                                    liveOtaState.releaseCheckUrl,
+                                    liveOtaState.autoSyncOnLaunch
+                                )
+                            },
+                            onToggleDarkTheme = { viewModel.setDarkTheme(!prefs.darkTheme) },
+                            onSpeakText = { viewModel.ttsManager.speak(it, overrideSilentCheck = true) },
+                            onStopSpeaking = { viewModel.ttsManager.stopSpeaking() },
+                            onCopyText = { viewModel.copyToClipboard("Bablu Reply", it) },
+                            onShareText = { viewModel.shareText("Bablu Response", it) }
                         )
                     }
 
@@ -348,6 +373,8 @@ private fun BabluMainShell(
                             isThinking = isThinking,
                             streamingReply = streamingReply,
                             isListening = isListening,
+                            effectiveProviderLabel = effectiveLabel,
+                            monthlyTokensUsed = monthlyTokens,
                             onSendMessage = { txt, uri, name ->
                                 viewModel.sendUserMessage(txt, "text", uri, name)
                             },
@@ -356,6 +383,27 @@ private fun BabluMainShell(
                             onStartVoice = { viewModel.startVoiceCapture() },
                             onStopVoice = { viewModel.stopVoiceCapture() },
                             onClearChat = { viewModel.clearHistoryAndLogs() },
+                            onDeleteMessage = { viewModel.deleteChatMessage(it) },
+                            onCopyMessage = { viewModel.copyToClipboard("Chat Message", it) },
+                            onSpeakMessage = { viewModel.ttsManager.speak(it, overrideSilentCheck = true) },
+                            onShareMessage = { viewModel.shareText("Bablu Chat", it) },
+                            onExportTranscript = { viewModel.exportChatTranscript() },
+                            onSyncOtaNow = {
+                                viewModel.syncLiveOtaNow(
+                                    liveOtaState.manifestUrl,
+                                    liveOtaState.releaseCheckUrl,
+                                    liveOtaState.autoSyncOnLaunch
+                                )
+                            },
+                            onOpenDashboard = { navigateToTab(DashboardRoute) },
+                            onToggleSilentMode = {
+                                val nextMode = if (prefs.activeMode == AssistantMode.SILENT) {
+                                    AssistantMode.FRIENDLY
+                                } else {
+                                    AssistantMode.SILENT
+                                }
+                                viewModel.setMode(nextMode)
+                            },
                             onSaveSafFolder = { viewModel.saveSafFolder(it) },
                             onSearchSafFiles = { viewModel.searchSafFiles(it) },
                             onSummarizeSafItem = { viewModel.summarizeSafItem(it) },
@@ -373,6 +421,8 @@ private fun BabluMainShell(
                             isNotificationListenerEnabled = viewModel.isNotificationListenerEnabled(),
                             onUpsertRule = { viewModel.upsertRule(it) },
                             onApplyRuleNow = { viewModel.applyRuleNow(it) },
+                            onDeleteRule = { viewModel.deleteLocationRule(it) },
+                            onDuplicateRule = { viewModel.duplicateLocationRule(it) },
                             onSetLocationMode = { viewModel.setLocationMode(it) },
                             onSyncGeofences = { viewModel.syncGeofences() },
                             onRequestCallScreeningRole = { requestCallScreeningRole() },
@@ -387,6 +437,8 @@ private fun BabluMainShell(
                             monthlyTokens = monthlyTokens,
                             monthlyCostUsd = monthlyCostUsd,
                             providerBreakdown = providerBreakdown,
+                            modelBreakdown = modelBreakdown,
+                            recentTokenUsage = recentTokenUsage,
                             todayCommands = todayCommands,
                             todayCalls = todayCalls,
                             todayMessages = todayMessages,
@@ -405,7 +457,11 @@ private fun BabluMainShell(
                             },
                             onRunBriefingNow = { viewModel.runBriefingNow() },
                             onUpsertScheduledTask = { viewModel.upsertScheduledTask(it) },
-                            onDeleteScheduledTask = { viewModel.deleteScheduledTask(it) }
+                            onDeleteScheduledTask = { viewModel.deleteScheduledTask(it) },
+                            onTestActiveApi = { viewModel.runLiveApiProbeToBanner() },
+                            onExportReport = { viewModel.exportUsageReport() },
+                            onClearUsageAndAudit = { viewModel.clearHistoryAndLogs() },
+                            onOpenModelsSettings = { navigateToTab(SettingsRoute) }
                         )
                     }
 

@@ -28,6 +28,7 @@ data class BrainTurnResponse(
     val replyText: String,
     val toolCall: ParsedToolCall?,
     val providerUsed: String,
+    val modelUsed: String = "",
     val inputTokens: Int,
     val outputTokens: Int,
     val thresholdWarning: String? = null,
@@ -169,14 +170,14 @@ class BrainRouter(
                             provider = outcome.providerLabel,
                             model = outcome.modelUsed,
                             inputTokens = outcome.inputTokens,
-                            outputTokens = outcome.outputTokens,
-                            costPer1kUsd = provider.costPer1kUsd
+                            outputTokens = outcome.outputTokens
                         )
                         val parsed = OfflineCommandParser.parseStructuredModelResponse(outcome.text)
                         return@withContext BrainTurnResponse(
                             replyText = parsed.reply,
                             toolCall = parsed.toolCall,
                             providerUsed = outcome.providerLabel,
+                            modelUsed = outcome.modelUsed,
                             inputTokens = outcome.inputTokens,
                             outputTokens = outcome.outputTokens,
                             thresholdWarning = thresholdNote,
@@ -256,8 +257,7 @@ class BrainRouter(
                         provider = outcome.providerLabel,
                         model = outcome.modelUsed,
                         inputTokens = outcome.inputTokens,
-                        outputTokens = outcome.outputTokens,
-                        costPer1kUsd = provider.costPer1kUsd
+                        outputTokens = outcome.outputTokens
                     )
                     return@withContext Result.success(outcome.providerLabel to outcome.text)
                 }
@@ -300,8 +300,7 @@ class BrainRouter(
                         provider = outcome.providerLabel,
                         model = outcome.modelUsed,
                         inputTokens = outcome.inputTokens,
-                        outputTokens = outcome.outputTokens,
-                        costPer1kUsd = provider.costPer1kUsd
+                        outputTokens = outcome.outputTokens
                     )
                     return@withContext Result.success(
                         ApiProbeTelemetry(
@@ -427,7 +426,8 @@ class BrainRouter(
         userText: String,
         onPartialText: ((String) -> Unit)? = null
     ): ProviderOutcome {
-        val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
+        val sanitizedKey = ApiKeyClassifier.sanitizeKey(apiKey)
+        val encodedKey = URLEncoder.encode(sanitizedKey, "UTF-8")
         val base = geminiBaseUrl.trimEnd('/')
         val bodyJson = JSONObject().apply {
             put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
@@ -486,7 +486,7 @@ class BrainRouter(
                     }
                 } else if (resp.code != 404 && resp.code != 405) {
                     val raw = resp.body?.string().orEmpty()
-                    return ProviderOutcome.Failure("HTTP ${resp.code} ${extractApiError(raw)}", resp.code)
+                    return ProviderOutcome.Failure("HTTP ${resp.code} ${formatGeminiError(resp.code, extractApiError(raw))}", resp.code)
                 }
             }
         }
@@ -496,9 +496,17 @@ class BrainRouter(
         httpClient.newCall(req).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                return ProviderOutcome.Failure("HTTP ${resp.code} ${extractApiError(raw)}", resp.code)
+                return ProviderOutcome.Failure("HTTP ${resp.code} ${formatGeminiError(resp.code, extractApiError(raw))}", resp.code)
             }
             return parseGeminiNonStreamResponse(raw, systemPrompt, userText, cleanModel)
+        }
+    }
+
+    private fun formatGeminiError(httpCode: Int, extracted: String): String {
+        return if (httpCode == 400 && extracted.contains("API key not valid", ignoreCase = true)) {
+            "$extracted — Check karein: AI Studio (aistudio.google.com/apikey) se valid 'AIza...' key copy karein (Firebase Web key nahi), ya agar Mistral/DeepSeek/OpenAI key hai toh sahi provider chip select karein."
+        } else {
+            extracted
         }
     }
 
@@ -601,7 +609,10 @@ class BrainRouter(
             put("messages", messages)
             put("temperature", 0.4)
             put("max_tokens", 1024)
-            if (stream) put("stream", true)
+            if (stream) {
+                put("stream", true)
+                put("stream_options", JSONObject().put("include_usage", true))
+            }
         }
         val builder = Request.Builder().url(endpoint).post(bodyJson.toString().toRequestBody(jsonMedia))
         if (apiKey.isNotBlank()) {
@@ -619,6 +630,8 @@ class BrainRouter(
             val contentType = resp.header("Content-Type").orEmpty().lowercase()
             if (stream && onPartialText != null && contentType.contains("text/event-stream")) {
                 val full = StringBuilder()
+                var inTok = estimateTokens(systemPrompt + userText)
+                var outTok = 0
                 val reader = resp.body?.charStream()?.buffered()
                 if (reader != null) {
                     var line: String? = reader.readLine()
@@ -638,6 +651,10 @@ class BrainRouter(
                                     full.append(delta)
                                     onPartialText(full.toString())
                                 }
+                                obj.optJSONObject("usage")?.let { usage ->
+                                    if (usage.has("prompt_tokens")) inTok = usage.optInt("prompt_tokens", inTok)
+                                    if (usage.has("completion_tokens")) outTok = usage.optInt("completion_tokens", outTok)
+                                }
                             }
                         }
                         line = reader.readLine()
@@ -647,8 +664,8 @@ class BrainRouter(
                 if (finalStr.isNotBlank()) {
                     return ProviderOutcome.Success(
                         text = finalStr,
-                        inputTokens = estimateTokens(systemPrompt + userText),
-                        outputTokens = estimateTokens(finalStr),
+                        inputTokens = inTok,
+                        outputTokens = outTok.coerceAtLeast(estimateTokens(finalStr)),
                         providerLabel = providerLabel,
                         modelUsed = cleanModel
                     )

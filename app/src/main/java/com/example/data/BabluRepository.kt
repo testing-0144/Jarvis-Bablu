@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import androidx.room.Room
+import com.example.brain.ApiKeyClassifier
 import com.example.data.local.ApiKeyVault
 import com.example.data.local.AssistantNameStore
 import com.example.data.local.AuditLogEntity
@@ -9,6 +10,7 @@ import com.example.data.local.BabluDatabase
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.FamilyMemberEntity
 import com.example.data.local.LocationRuleEntity
+import com.example.data.local.ModelTokenSummary
 import com.example.data.local.ProviderTokenSummary
 import com.example.data.local.ScheduledTaskEntity
 import com.example.data.local.TokenUsageEntity
@@ -132,6 +134,8 @@ class BabluRepository(context: Context) {
     suspend fun updateToolStatus(id: Long, status: String, content: String) =
         database.chatDao().updateToolStatus(id, status, content)
 
+    suspend fun deleteMessage(id: Long) = database.chatDao().deleteById(id)
+
     suspend fun clearChat() = database.chatDao().clearAll()
 
     fun observeMonthlyTokens(): Flow<Long> = database.tokenUsageDao().observeTokensSince(monthStartMs())
@@ -143,15 +147,25 @@ class BabluRepository(context: Context) {
     fun observeMonthlyProviderBreakdown(): Flow<List<ProviderTokenSummary>> =
         database.tokenUsageDao().observeProviderBreakdownSince(monthStartMs())
 
+    fun observeMonthlyModelBreakdown(): Flow<List<ModelTokenSummary>> =
+        database.tokenUsageDao().observeModelBreakdownSince(monthStartMs())
+
+    fun observeRecentTokenUsage(limit: Int = 25): Flow<List<TokenUsageEntity>> =
+        database.tokenUsageDao().observeRecentUsage(limit)
+
     suspend fun recordTokenUsage(
         provider: String,
         model: String,
         inputTokens: Int,
         outputTokens: Int,
-        costPer1kUsd: Double
+        costPer1kUsd: Double? = null
     ) {
-        val total = (inputTokens + outputTokens).coerceAtLeast(0)
-        val usd = (total / 1000.0) * costPer1kUsd
+        val usd = if (costPer1kUsd != null) {
+            val total = (inputTokens + outputTokens).coerceAtLeast(0)
+            (total / 1000.0) * costPer1kUsd
+        } else {
+            ApiKeyClassifier.estimateCostUsd(provider, model, inputTokens, outputTokens)
+        }
         database.tokenUsageDao().insert(
             TokenUsageEntity(
                 provider = provider,

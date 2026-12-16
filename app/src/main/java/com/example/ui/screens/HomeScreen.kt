@@ -34,14 +34,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Brightness6
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Toll
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
@@ -62,6 +69,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -75,6 +84,9 @@ import com.example.R
 import com.example.data.local.AssistantPreferences
 import com.example.model.OrbState
 import com.example.ui.components.BabluOrb
+import com.example.ui.components.StitchGlassCard
+import com.example.ui.components.StitchMenuAction
+import com.example.ui.components.StitchOverflowMenu
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalBabluColors
 import com.example.ui.theme.VoiceTranscriptStyle
@@ -92,6 +104,8 @@ fun HomeScreen(
     hasActiveKey: Boolean,
     effectiveProviderLabel: String,
     monthlyTokensUsed: Long,
+    activeApiTokensUsed: Long = 0L,
+    activeApiCostUsd: Double = 0.0,
     onHoldTalkStart: () -> Unit,
     onHoldTalkStop: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
@@ -102,15 +116,36 @@ fun HomeScreen(
     onOpenRules: () -> Unit,
     onOpenDashboard: () -> Unit,
     onOpenSettings: () -> Unit = {},
-    onOpenStudio: (Int) -> Unit = {}
+    onOpenStudio: (Int) -> Unit = {},
+    onTestActiveApi: () -> Unit = {},
+    onSyncOtaNow: () -> Unit = {},
+    onToggleDarkTheme: () -> Unit = {},
+    onSpeakText: (String) -> Unit = {},
+    onStopSpeaking: () -> Unit = {},
+    onCopyText: (String) -> Unit = {},
+    onShareText: (String) -> Unit = {}
 ) {
     val ext = LocalBabluColors.current
     val tokensLeft = (prefs.monthlyTokenLimit - monthlyTokensUsed).coerceAtLeast(0L)
     val isListening = orbState == OrbState.LISTENING
     val isSpeaking = orbState == OrbState.SPEAKING
+    val orbPrimaryColor = Color(prefs.orbColor.primaryHex)
 
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind {
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            orbPrimaryColor.copy(alpha = 0.14f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.5f, size.height * 0.28f),
+                        radius = size.width * 0.85f
+                    )
+                )
+            },
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -118,17 +153,17 @@ fun HomeScreen(
                 .widthIn(max = 600.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header
+            // Stitch Header with 3-Dot Action Menu
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = prefs.assistantName,
                         style = MaterialTheme.typography.titleLarge,
@@ -141,21 +176,39 @@ fun HomeScreen(
                     )
                 }
 
-                AssistChip(
-                    onClick = onCycleMode,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Tune,
-                            contentDescription = "Mode",
-                            modifier = Modifier.size(18.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    AssistChip(
+                        onClick = onCycleMode,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Tune,
+                                contentDescription = "Mode",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = { Text(prefs.activeMode.label) },
+                        modifier = Modifier.testTag("home_mode_chip")
+                    )
+
+                    StitchOverflowMenu(
+                        contentDescription = "Home quick options",
+                        testTag = "home_more_menu",
+                        actions = listOf(
+                            StitchMenuAction("Test Active API Live", Icons.Outlined.AutoAwesome, onClick = onTestActiveApi),
+                            StitchMenuAction("Sync Live Skills & Updates", Icons.Outlined.CloudSync, onClick = onSyncOtaNow),
+                            StitchMenuAction("Run Morning Briefing", Icons.Outlined.Schedule, onClick = onRunBriefingNow),
+                            StitchMenuAction("Open Token & Cost Stats", Icons.Outlined.Toll, onClick = onOpenDashboard),
+                            StitchMenuAction("Toggle Dark / Light Theme", Icons.Outlined.Brightness6, onClick = onToggleDarkTheme),
+                            StitchMenuAction("Open Jarvis Studio", Icons.Outlined.Terminal, onClick = { onOpenStudio(0) })
                         )
-                    },
-                    label = { Text(prefs.activeMode.label) },
-                    modifier = Modifier.testTag("home_mode_chip")
-                )
+                    )
+                }
             }
 
-            // Status Chips Row
+            // Stitch Live Status & Per-API Token Telemetry Pills
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -210,7 +263,7 @@ fun HomeScreen(
                         Icon(
                             imageVector = Icons.Outlined.LocationOn,
                             contentDescription = "Location Mode",
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     },
                     label = { Text(prefs.locationMode.label) },
@@ -222,26 +275,27 @@ fun HomeScreen(
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Outlined.Toll,
-                            contentDescription = "Tokens left",
+                            contentDescription = "API tokens used",
                             tint = ext.goldAccent,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     },
                     label = {
+                        val tokenLabel = if (activeApiTokensUsed > 0L) {
+                            "$effectiveProviderLabel ${formatCompactCount(activeApiTokensUsed)} • ₹${String.format("%.2f", activeApiCostUsd * 84.0)}"
+                        } else {
+                            "${formatCompactCount(tokensLeft)} left"
+                        }
                         Text(
-                            text = "${formatCompactCount(tokensLeft)} left",
+                            text = tokenLabel,
                             fontFamily = JetBrainsMonoFontFamily,
                             color = ext.goldAccent
                         )
                     },
-                    colors = AssistChipDefaults.assistChipColors(
-                        containerColor = ext.surfaceRaised
-                    ),
+                    colors = AssistChipDefaults.assistChipColors(containerColor = ext.surfaceRaised),
                     modifier = Modifier.testTag("status_tokens_chip")
                 )
             }
-
-            Spacer(modifier = Modifier.height(4.dp))
 
             // Central Orb
             BabluOrb(
@@ -252,11 +306,11 @@ fun HomeScreen(
                 onClick = {
                     if (isListening) onHoldTalkStop() else onHoldTalkStart()
                 },
-                size = 224.dp,
+                size = 216.dp,
                 modifier = Modifier.testTag("home_orb")
             )
 
-            // Live State & Transcript
+            // Live State Label
             val stateColor by animateColorAsState(
                 targetValue = when {
                     prefs.killSwitchActive -> MaterialTheme.colorScheme.error
@@ -277,40 +331,68 @@ fun HomeScreen(
                 )
             }
 
+            // Live Reply / Transcript Card with 3-Dot Menu
             AnimatedVisibility(visible = partialTranscript.isNotBlank() || lastReply.isNotBlank() || !voiceError.isNullOrBlank()) {
-                Card(
+                val cardText = when {
+                    !voiceError.isNullOrBlank() -> voiceError
+                    partialTranscript.isNotBlank() -> "\"$partialTranscript\""
+                    else -> lastReply
+                }
+                StitchGlassCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .animateContentSize(spring()),
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, ext.divider),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    highlightBorder = isSpeaking || partialTranscript.isNotBlank(),
+                    accentColor = if (!voiceError.isNullOrBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = when {
+                                !voiceError.isNullOrBlank() -> "VOICE STATUS"
+                                partialTranscript.isNotBlank() -> "LIVE TRANSCRIPT"
+                                else -> "LATEST RESPONSE • $effectiveProviderLabel"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (voiceError.isNullOrBlank()) {
+                            StitchOverflowMenu(
+                                contentDescription = "Reply options",
+                                testTag = "home_reply_more_menu",
+                                actions = listOf(
+                                    StitchMenuAction("Speak Again (Neural Voice)", Icons.Outlined.VolumeUp, onClick = { onSpeakText(cardText) }),
+                                    StitchMenuAction("Stop Voice", Icons.Rounded.Stop, onClick = onStopSpeaking),
+                                    StitchMenuAction("Copy Text", Icons.Outlined.ContentCopy, onClick = { onCopyText(cardText) }),
+                                    StitchMenuAction("Share Response", Icons.Outlined.Share, onClick = { onShareText(cardText) }),
+                                    StitchMenuAction("Continue in Chat", Icons.Outlined.ChatBubbleOutline, onClick = onOpenChat)
+                                )
+                            )
+                        }
+                    }
                     Text(
-                        text = when {
-                            !voiceError.isNullOrBlank() -> voiceError
-                            partialTranscript.isNotBlank() -> "\"$partialTranscript\""
-                            else -> lastReply
-                        },
+                        text = cardText,
                         style = VoiceTranscriptStyle,
                         color = if (!voiceError.isNullOrBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 14.dp)
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
 
-            // Hold-to-Talk Mic Button (supports both Tap and Hold)
+            // Hold-to-Talk Glowing Action Pill
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = if (isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                 contentColor = if (isListening) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary,
-                shadowElevation = 6.dp,
+                shadowElevation = 8.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
+                    .height(62.dp)
                     .clip(RoundedCornerShape(28.dp))
                     .pointerInput(isListening) {
                         detectTapGestures(
@@ -347,10 +429,10 @@ fun HomeScreen(
                 }
             }
 
-            // Stitch Morning Briefing Hero Card
+            // Morning Briefing Hero Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(22.dp),
                 border = BorderStroke(1.dp, ext.divider),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
@@ -441,54 +523,61 @@ fun HomeScreen(
                 }
             }
 
-            // Jarvis Studio & Realtime Terminal Quick Launch
-            Card(
+            // Jarvis Studio & Realtime Terminal Card with 3-Dot Menu
+            StitchGlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(1.dp, ext.divider),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                accentColor = MaterialTheme.colorScheme.primary
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Outlined.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Column {
-                                Text("Jarvis Studio & Terminal", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = "Realtime shell • Command helper • REA • Video • ECC",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                        Icon(Icons.Outlined.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column {
+                            Text("Jarvis Studio & Terminal", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = "Realtime shell • Command helper • REA • Video • ECC",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AssistChip(
-                            onClick = { onOpenStudio(0) },
-                            label = { Text("Realtime Terminal") },
-                            modifier = Modifier.testTag("home_open_terminal_chip")
+                    StitchOverflowMenu(
+                        contentDescription = "Jarvis Studio options",
+                        testTag = "studio_card_more_menu",
+                        actions = listOf(
+                            StitchMenuAction("Open Realtime Terminal", Icons.Outlined.Terminal, onClick = { onOpenStudio(0) }),
+                            StitchMenuAction("Open Jarvis & ECC", Icons.Outlined.AutoAwesome, onClick = { onOpenStudio(1) }),
+                            StitchMenuAction("Open REA & Video", Icons.Outlined.PlayArrow, onClick = { onOpenStudio(2) }),
+                            StitchMenuAction("Sync Live Skills", Icons.Outlined.CloudSync, onClick = onSyncOtaNow)
                         )
-                        AssistChip(
-                            onClick = { onOpenStudio(1) },
-                            label = { Text("Jarvis & ECC") },
-                            modifier = Modifier.testTag("home_open_ecc_chip")
-                        )
-                        AssistChip(
-                            onClick = { onOpenStudio(2) },
-                            label = { Text("REA & Video") },
-                            modifier = Modifier.testTag("home_open_rea_chip")
-                        )
-                    }
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AssistChip(
+                        onClick = { onOpenStudio(0) },
+                        label = { Text("Realtime Terminal") },
+                        modifier = Modifier.testTag("home_open_terminal_chip")
+                    )
+                    AssistChip(
+                        onClick = { onOpenStudio(1) },
+                        label = { Text("Jarvis & ECC") },
+                        modifier = Modifier.testTag("home_open_ecc_chip")
+                    )
+                    AssistChip(
+                        onClick = { onOpenStudio(2) },
+                        label = { Text("REA & Video") },
+                        modifier = Modifier.testTag("home_open_rea_chip")
+                    )
                 }
             }
 

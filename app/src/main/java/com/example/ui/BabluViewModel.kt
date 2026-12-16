@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -18,9 +20,11 @@ import com.example.data.local.AuditLogEntity
 import com.example.data.local.ChatMessageEntity
 import com.example.data.local.FamilyMemberEntity
 import com.example.data.local.LocationRuleEntity
+import com.example.data.local.ModelTokenSummary
 import com.example.data.local.ProviderTokenSummary
 import com.example.data.local.ScheduledTaskEntity
 import com.example.data.local.StoredKeysSnapshot
+import com.example.data.local.TokenUsageEntity
 import com.example.files.IndexedSafItem
 import com.example.model.AssistantMode
 import com.example.model.LanguagePref
@@ -108,6 +112,12 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.0)
 
     val providerBreakdown: StateFlow<List<ProviderTokenSummary>> = repo.observeMonthlyProviderBreakdown()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val modelBreakdown: StateFlow<List<ModelTokenSummary>> = repo.observeMonthlyModelBreakdown()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentTokenUsage: StateFlow<List<TokenUsageEntity>> = repo.observeRecentTokenUsage(25)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val todayCommands: StateFlow<Int> = repo.observeTodayCommandsCount()
@@ -348,13 +358,16 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val toolCall = response.toolCall
+            val turnTokens = response.inputTokens + response.outputTokens
             if (toolCall == null) {
                 _lastAssistantReply.value = response.replyText
                 repo.insertMessage(
                     ChatMessageEntity(
                         role = "assistant",
                         content = response.replyText,
-                        providerUsed = response.providerUsed
+                        providerUsed = response.providerUsed,
+                        modelUsed = response.modelUsed.ifBlank { null },
+                        tokensUsed = turnTokens
                     )
                 )
                 if (shouldSpeak) {
@@ -375,7 +388,9 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
                     ChatMessageEntity(
                         role = "assistant",
                         content = policyBlock.message,
-                        providerUsed = response.providerUsed
+                        providerUsed = response.providerUsed,
+                        modelUsed = response.modelUsed.ifBlank { null },
+                        tokensUsed = turnTokens
                     )
                 )
                 repo.recordAudit(
@@ -407,7 +422,9 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
                         toolArgsJson = JSONObject(toolCall.args).toString(),
                         toolPromptText = toolCall.confirmText,
                         toolStatus = if (execResult.success) "executed" else "failed",
-                        providerUsed = response.providerUsed
+                        providerUsed = response.providerUsed,
+                        modelUsed = response.modelUsed.ifBlank { null },
+                        tokensUsed = turnTokens
                     )
                 )
                 if (inputType == "voice") ttsManager.speak(execResult.message)
@@ -422,7 +439,9 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
                         toolArgsJson = JSONObject(toolCall.args).toString(),
                         toolPromptText = toolCall.confirmText,
                         toolStatus = "pending",
-                        providerUsed = response.providerUsed
+                        providerUsed = response.providerUsed,
+                        modelUsed = response.modelUsed.ifBlank { null },
+                        tokensUsed = turnTokens
                     )
                 )
                 if (inputType == "voice") ttsManager.speak(toolCall.confirmText)
@@ -598,10 +617,11 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
                 customModel = normalized.customModel
             )
             repo.nameStore.setTokenBudget(monthlyLimit, autoOffline)
+            _apiProbeResult.value = null
 
             val activeLabel = normalized.detectedLabel ?: normalized.activeProvider.label
             _statusBanner.value = when {
-                !normalized.keys.hasAnyOnlineLlmKey() -> "Saved, lekin koi active API key add nahi hui."
+                !normalized.keys.hasAnyOnlineLlmKey() -> "Saved keys clear kar di gayin."
                 normalized.detectedLabel != null -> "${normalized.detectedLabel} key auto-detect aur save ho gayi!"
                 normalized.activeProvider != active -> "${active.label} missing tha, isliye $activeLabel active set kar diya."
                 else -> "API keys encrypted & saved ($activeLabel active)."
@@ -613,21 +633,32 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun runLiveApiProbeInline() {
+    fun runLiveApiProbeInline(notifyBanner: Boolean = false) {
         viewModelScope.launch {
             _isProbingApi.value = true
             _apiProbeResult.value = null
+            if (notifyBanner) {
+                _statusBanner.value = "Active API probe chal raha hai..."
+            }
             val res = brainRouter.runLiveApiProbe()
             _isProbingApi.value = false
-            _apiProbeResult.value = res.fold(
+            val formatted = res.fold(
                 onSuccess = { t ->
-                    "[PASS] ${t.providerLabel} (${t.modelName}) LIVE (${t.latencyMs}ms)\nReply: ${t.replyPreview}"
+                    "[PASS] ${t.providerLabel} (${t.modelName}) LIVE (${t.latencyMs}ms • ${t.inputTokens + t.outputTokens} tok)\nReply: ${t.replyPreview}"
                 },
                 onFailure = { err ->
                     "[FAIL] ${err.message ?: "API test fail hua."}"
                 }
             )
+            _apiProbeResult.value = formatted
+            if (notifyBanner) {
+                _statusBanner.value = formatted.lineSequence().firstOrNull() ?: formatted
+            }
         }
+    }
+
+    fun runLiveApiProbeToBanner() {
+        runLiveApiProbeInline(notifyBanner = true)
     }
 
     fun clearApiProbeResult() {
@@ -717,6 +748,85 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
                 geofenceManager.applyRuleActions(rule, "Manual Rule Toggle")
             }
         }
+    }
+
+    fun deleteLocationRule(id: String) {
+        viewModelScope.launch {
+            repo.deleteRule(id)
+            _statusBanner.value = "Rule removed."
+        }
+    }
+
+    fun duplicateLocationRule(rule: LocationRuleEntity) {
+        viewModelScope.launch {
+            val copyRule = rule.copy(
+                id = "custom_${java.util.UUID.randomUUID().toString().take(6)}",
+                name = "${rule.name} Copy",
+                isActive = false
+            )
+            repo.upsertRule(copyRule)
+            _statusBanner.value = "'${copyRule.name}' created."
+        }
+    }
+
+    fun deleteChatMessage(id: Long) {
+        viewModelScope.launch {
+            repo.deleteMessage(id)
+        }
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        _statusBanner.value = "$label copied."
+    }
+
+    fun shareText(title: String, body: String) {
+        runCatching {
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, title)
+                putExtra(Intent.EXTRA_TEXT, body)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(send, title).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            app.startActivity(chooser)
+        }.onFailure {
+            _statusBanner.value = "Share sheet open nahi ho paya."
+        }
+    }
+
+    fun exportChatTranscript() {
+        val list = messages.value
+        if (list.isEmpty()) {
+            _statusBanner.value = "Export karne ke liye koi chat messages nahi hain."
+            return
+        }
+        val body = buildString {
+            appendLine("=== ${preferences.value.assistantName} Chat Transcript ===")
+            list.forEach { msg ->
+                val who = if (msg.role == "user") preferences.value.speakerName else preferences.value.assistantName
+                val meta = if (!msg.providerUsed.isNullOrBlank()) " [${msg.providerUsed}${if (msg.tokensUsed > 0) " • ${msg.tokensUsed} tok" else ""}]" else ""
+                appendLine("$who$meta: ${msg.content}")
+            }
+        }
+        shareText("${preferences.value.assistantName} Chat Transcript", body)
+    }
+
+    fun exportUsageReport() {
+        val body = buildString {
+            appendLine("=== ${preferences.value.assistantName} API Token & Cost Report ===")
+            appendLine("Month Total: ${monthlyTokens.value} / ${preferences.value.monthlyTokenLimit} tokens")
+            appendLine("Est. Cost: $${String.format("%.4f", monthlyCostUsd.value)} (₹${String.format("%.2f", monthlyCostUsd.value * 84.0)})")
+            appendLine()
+            appendLine("Per-API & Model Breakdown:")
+            modelBreakdown.value.forEach { m ->
+                appendLine("- ${m.provider} (${m.model}): ${m.callCount} calls | in=${m.inputTokens} out=${m.outputTokens} total=${m.totalTokens} | $${String.format("%.4f", m.totalUsd)}")
+            }
+        }
+        shareText("${preferences.value.assistantName} Token Report", body)
     }
 
     fun applyRuleNow(rule: LocationRuleEntity) {

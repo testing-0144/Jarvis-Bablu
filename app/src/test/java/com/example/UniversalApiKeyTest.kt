@@ -41,10 +41,21 @@ class UniversalApiKeyTest {
     }
 
     @Test
-    fun `sanitizeKey cleans Bearer quotes newlines and ENV assignment`() {
+    fun `sanitizeKey cleans Bearer quotes newlines invisible unicode and surrounding text`() {
         assertEquals("AIzaSyTestKey123", ApiKeyClassifier.sanitizeKey("  GEMINI_API_KEY=\"AIzaSyTestKey123\"\n "))
         assertEquals("gsk_test_999", ApiKeyClassifier.sanitizeKey("Authorization: Bearer gsk_test_999"))
         assertEquals("sk-proj-abc", ApiKeyClassifier.sanitizeKey("  Bearer 'sk-proj-abc'  "))
+        assertEquals(
+            "AIzaSyCleanedInvisible12345",
+            ApiKeyClassifier.sanitizeKey("\u200B\uFEFFMy Gemini key is: AIzaSyCleanedInvisible12345\u00A0")
+        )
+        assertEquals(
+            "AIzaSyFromUrl987654321",
+            ApiKeyClassifier.sanitizeKey("https://generativelanguage.googleapis.com/v1beta/models?key=AIzaSyFromUrl987654321")
+        )
+        assertEquals("Together AI", ApiKeyClassifier.detect("tgp_v1_abcdef123456")?.serviceName)
+        assertEquals("Fireworks AI", ApiKeyClassifier.detect("fw_abcdef123456")?.serviceName)
+        assertEquals("SambaNova", ApiKeyClassifier.detect("12345678-1234-1234-1234-1234567890ab")?.serviceName)
     }
 
     @Test

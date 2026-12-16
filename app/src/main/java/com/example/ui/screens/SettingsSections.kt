@@ -25,12 +25,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,6 +44,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -114,18 +121,22 @@ fun ModelsAndKeysSection(
 
     var universalKeyInput by remember { mutableStateOf("") }
     var selectedPresetId by remember { mutableStateOf<String?>(null) }
+    var quickValidationError by remember { mutableStateOf<String?>(null) }
 
     var limitText by remember(prefs.monthlyTokenLimit) { mutableStateOf(prefs.monthlyTokenLimit.toString()) }
     var autoOffline by remember(prefs.autoOfflineAtLimit) { mutableStateOf(prefs.autoOfflineAtLimit) }
     var videoUrlInput by remember { mutableStateOf("") }
 
     val vis = if (showKeys) VisualTransformation.None else PasswordVisualTransformation()
-    val detectedFromQuick = remember(universalKeyInput) {
-        com.example.brain.ApiKeyClassifier.detect(universalKeyInput)
+    val sanitizedQuick = remember(universalKeyInput) {
+        com.example.brain.ApiKeyClassifier.sanitizeKey(universalKeyInput)
+    }
+    val detectedFromQuick = remember(sanitizedQuick) {
+        com.example.brain.ApiKeyClassifier.detect(sanitizedQuick)
     }
 
     fun applyQuickKeyToDrafts(): NormalizedSaveDraft {
-        val cleanQuick = com.example.brain.ApiKeyClassifier.sanitizeKey(universalKeyInput)
+        val cleanQuick = sanitizedQuick
         val preset = com.example.brain.ApiKeyClassifier.presets.firstOrNull { it.id == selectedPresetId }
         var nextGem = geminiKey
         var nextOai = openAiKey
@@ -190,7 +201,6 @@ fun ModelsAndKeysSection(
                     }
                 }
                 else -> {
-                    // Unknown key format without preset: place into active provider slot cleanly
                     when (active) {
                         ProviderType.GEMINI -> nextGem = cleanQuick
                         ProviderType.OPENAI -> nextOai = cleanQuick
@@ -204,6 +214,9 @@ fun ModelsAndKeysSection(
             claudeKey = nextCld
             customUrl = nextUrl
             customKey = nextCus
+            geminiModel = nextGemMod
+            openAiModel = nextOaiMod
+            claudeModel = nextCldMod
             customModel = nextCusMod
             active = nextActive
         }
@@ -241,38 +254,173 @@ fun ModelsAndKeysSection(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                val savedSummary = remember(storedKeys, prefs.activeProvider) {
+                    val activeSavedKey = when (prefs.activeProvider) {
+                        ProviderType.GEMINI -> storedKeys.geminiKey
+                        ProviderType.OPENAI -> storedKeys.openAiKey
+                        ProviderType.CLAUDE -> storedKeys.claudeKey
+                        ProviderType.CUSTOM -> storedKeys.customApiKey
+                    }
+                    if (activeSavedKey.isNotBlank()) {
+                        val preview = if (activeSavedKey.length > 10) {
+                            "${activeSavedKey.take(6)}••••${activeSavedKey.takeLast(4)} (${activeSavedKey.length} chars)"
+                        } else {
+                            "${activeSavedKey.length} chars"
+                        }
+                        "Saved Active: ${prefs.activeProvider.label} • $preview"
+                    } else if (storedKeys.customBaseUrl.isNotBlank()) {
+                        "Saved Active: Custom Server (${storedKeys.customBaseUrl})"
+                    } else {
+                        null
+                    }
+                }
+                if (savedSummary != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ext.divider),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = savedSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    geminiKey = ""
+                                    openAiKey = ""
+                                    claudeKey = ""
+                                    customUrl = ""
+                                    customKey = ""
+                                    universalKeyInput = ""
+                                    quickValidationError = null
+                                    onSave(
+                                        ProviderType.GEMINI,
+                                        fallback,
+                                        geminiModel,
+                                        openAiModel,
+                                        claudeModel,
+                                        customModel,
+                                        StoredKeysSnapshot(),
+                                        limitText.toLongOrNull() ?: 500_000L,
+                                        autoOffline,
+                                        false
+                                    )
+                                }
+                            ) {
+                                Text("Clear Keys")
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = universalKeyInput,
-                    onValueChange = { universalKeyInput = it },
+                    onValueChange = {
+                        universalKeyInput = it
+                        quickValidationError = null
+                    },
                     label = { Text("Paste ANY API Key") },
                     placeholder = { Text("AIza... / sk-... / gsk_... / sk-or-...") },
                     visualTransformation = vis,
                     singleLine = true,
+                    trailingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (universalKeyInput.isNotEmpty()) {
+                                IconButton(onClick = {
+                                    universalKeyInput = ""
+                                    quickValidationError = null
+                                }) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear key input")
+                                }
+                            }
+                            IconButton(onClick = { showKeys = !showKeys }) {
+                                Icon(
+                                    imageVector = if (showKeys) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    contentDescription = if (showKeys) "Hide API key" else "Show API key"
+                                )
+                            }
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("universal_api_key_input")
                 )
 
-                if (detectedFromQuick != null && selectedPresetId == null) {
-                    Text(
-                        text = "Detected: ${detectedFromQuick.serviceName} • Model: ${detectedFromQuick.defaultModel}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ext.success
-                    )
+                if (sanitizedQuick.isNotBlank()) {
+                    val keyPreview = if (sanitizedQuick.length > 10) {
+                        "${sanitizedQuick.take(6)}••••${sanitizedQuick.takeLast(4)}"
+                    } else {
+                        sanitizedQuick
+                    }
+                    val selectedPresetObj = com.example.brain.ApiKeyClassifier.presets.firstOrNull { it.id == selectedPresetId }
+                    when {
+                        selectedPresetObj != null -> {
+                            Text(
+                                text = "Selected: ${selectedPresetObj.label} • Key: $keyPreview (${sanitizedQuick.length} chars)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ext.success
+                            )
+                        }
+                        detectedFromQuick != null -> {
+                            Text(
+                                text = "Detected: ${detectedFromQuick.serviceName} • Model: ${detectedFromQuick.defaultModel} • $keyPreview (${sanitizedQuick.length} chars)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ext.success
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = "⚠ Key prefix auto-detect nahi hua ($keyPreview, ${sanitizedQuick.length} chars). Agar yeh Mistral, DeepSeek, ya Custom server ki key hai toh neeche sahi provider chip select karein.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ext.warning
+                            )
+                        }
+                    }
                 }
 
                 Text("Provider Override (agar DeepSeek / Mistral / Together ho):", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
                         selected = selectedPresetId == null,
-                        onClick = { selectedPresetId = null },
+                        onClick = {
+                            selectedPresetId = null
+                            quickValidationError = null
+                        },
                         label = { Text("Auto-Detect") }
                     )
                     com.example.brain.ApiKeyClassifier.presets.forEach { preset ->
                         FilterChip(
                             selected = selectedPresetId == preset.id,
-                            onClick = { selectedPresetId = preset.id },
+                            onClick = {
+                                selectedPresetId = preset.id
+                                quickValidationError = null
+                            },
                             label = { Text(preset.label) }
+                        )
+                    }
+                }
+
+                if (!quickValidationError.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = quickValidationError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(12.dp)
                         )
                     }
                 }
@@ -280,6 +428,11 @@ fun ModelsAndKeysSection(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = {
+                            if (sanitizedQuick.isNotBlank() && selectedPresetId == null && detectedFromQuick == null) {
+                                quickValidationError = "Is API key ka provider auto-detect nahi hua (${sanitizedQuick.length} chars). Neeche di gayi list mein se sahi Provider chip (jaise Mistral / DeepSeek / OpenAI / Gemini) select karein, phir 'Save & Test Live' tap karein."
+                                return@Button
+                            }
+                            quickValidationError = null
                             val draft = applyQuickKeyToDrafts()
                             onSave(
                                 draft.active,

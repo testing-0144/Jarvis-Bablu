@@ -23,6 +23,8 @@ data class ChatMessageEntity(
     val toolPromptText: String? = null,
     val toolStatus: String? = null, // "pending", "confirmed", "cancelled", "executed", "failed"
     val providerUsed: String? = null,
+    val modelUsed: String? = null,
+    val tokensUsed: Int = 0,
     val timestamp: Long = System.currentTimeMillis()
 )
 
@@ -95,6 +97,9 @@ interface ChatDao {
     @Query("UPDATE chat_messages SET toolStatus = :status, content = :updatedContent WHERE id = :id")
     suspend fun updateToolStatus(id: Long, status: String, updatedContent: String)
 
+    @Query("DELETE FROM chat_messages WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
     @Query("DELETE FROM chat_messages")
     suspend fun clearAll()
 }
@@ -103,6 +108,16 @@ data class ProviderTokenSummary(
     val provider: String,
     val totalTokens: Long,
     val totalUsd: Double
+)
+
+data class ModelTokenSummary(
+    val provider: String,
+    val model: String,
+    val inputTokens: Long,
+    val outputTokens: Long,
+    val totalTokens: Long,
+    val totalUsd: Double,
+    val callCount: Int
 )
 
 @Dao
@@ -118,6 +133,12 @@ interface TokenUsageDao {
 
     @Query("SELECT provider, COALESCE(SUM(inputTokens + outputTokens), 0) AS totalTokens, COALESCE(SUM(estimatedUsd), 0.0) AS totalUsd FROM token_usage WHERE timestamp >= :sinceMs GROUP BY provider ORDER BY totalTokens DESC")
     fun observeProviderBreakdownSince(sinceMs: Long): Flow<List<ProviderTokenSummary>>
+
+    @Query("SELECT provider, model, COALESCE(SUM(inputTokens), 0) AS inputTokens, COALESCE(SUM(outputTokens), 0) AS outputTokens, COALESCE(SUM(inputTokens + outputTokens), 0) AS totalTokens, COALESCE(SUM(estimatedUsd), 0.0) AS totalUsd, COUNT(*) AS callCount FROM token_usage WHERE timestamp >= :sinceMs GROUP BY provider, model ORDER BY totalTokens DESC")
+    fun observeModelBreakdownSince(sinceMs: Long): Flow<List<ModelTokenSummary>>
+
+    @Query("SELECT * FROM token_usage ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    fun observeRecentUsage(limit: Int = 25): Flow<List<TokenUsageEntity>>
 
     @Query("DELETE FROM token_usage")
     suspend fun clearAll()
@@ -201,7 +222,7 @@ interface ScheduledTaskDao {
         FamilyMemberEntity::class,
         ScheduledTaskEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class BabluDatabase : RoomDatabase() {
