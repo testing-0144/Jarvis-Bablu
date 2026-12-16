@@ -30,7 +30,8 @@ data class StoredKeysSnapshot(
     val customBaseUrl: String = "",
     val customApiKey: String = "",
     val elevenLabsKey: String = "",
-    val googleCloudTtsKey: String = ""
+    val googleCloudTtsKey: String = "",
+    val githubToken: String = ""
 ) {
     fun hasAnyOnlineLlmKey(): Boolean =
         ProviderType.entries.any { hasCredentialsFor(it) }
@@ -65,6 +66,7 @@ class ApiKeyVault(private val context: Context) {
         private val CUSTOM_API_KEY = stringPreferencesKey("enc_custom_api_key")
         private val ELEVENLABS_KEY = stringPreferencesKey("enc_elevenlabs_key")
         private val GOOGLE_TTS_KEY = stringPreferencesKey("enc_google_tts_key")
+        private val GITHUB_TOKEN_KEY = stringPreferencesKey("enc_github_token")
         private val FALLBACK_AES_KEY = stringPreferencesKey("vault_app_aes_key_b64")
     }
 
@@ -77,7 +79,8 @@ class ApiKeyVault(private val context: Context) {
             customBaseUrl = decrypt(prefs[CUSTOM_BASE_URL], fbKey),
             customApiKey = decrypt(prefs[CUSTOM_API_KEY], fbKey),
             elevenLabsKey = decrypt(prefs[ELEVENLABS_KEY], fbKey),
-            googleCloudTtsKey = decrypt(prefs[GOOGLE_TTS_KEY], fbKey)
+            googleCloudTtsKey = decrypt(prefs[GOOGLE_TTS_KEY], fbKey),
+            githubToken = decrypt(prefs[GITHUB_TOKEN_KEY], fbKey)
         )
     }
 
@@ -91,7 +94,8 @@ class ApiKeyVault(private val context: Context) {
             customBaseUrl = snapshot.customBaseUrl.trim().trim('"', '\'', '`'),
             customApiKey = sanitizeSecret(snapshot.customApiKey),
             elevenLabsKey = sanitizeSecret(snapshot.elevenLabsKey),
-            googleCloudTtsKey = sanitizeSecret(snapshot.googleCloudTtsKey)
+            googleCloudTtsKey = sanitizeSecret(snapshot.googleCloudTtsKey),
+            githubToken = sanitizeSecret(snapshot.githubToken)
         )
         context.keyVaultDataStore.edit { prefs ->
             val fbKeyB64 = prefs[FALLBACK_AES_KEY] ?: generateFallbackAesB64().also {
@@ -104,6 +108,7 @@ class ApiKeyVault(private val context: Context) {
             prefs[CUSTOM_API_KEY] = encrypt(clean.customApiKey, fbKeyB64)
             prefs[ELEVENLABS_KEY] = encrypt(clean.elevenLabsKey, fbKeyB64)
             prefs[GOOGLE_TTS_KEY] = encrypt(clean.googleCloudTtsKey, fbKeyB64)
+            prefs[GITHUB_TOKEN_KEY] = encrypt(clean.githubToken, fbKeyB64)
         }
     }
 

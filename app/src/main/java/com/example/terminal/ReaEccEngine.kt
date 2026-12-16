@@ -110,20 +110,23 @@ class ReaEccEngine(
         results.sortedBy { it.label.lowercase() }
     }
 
-    suspend fun inspectGitHubRepoLive(repoUrl: String): Result<GitHubRepoSnapshot> = withContext(Dispatchers.IO) {
-        val normalized = repoUrl.trim().removeSuffix("/").removeSuffix(".git")
-        val regex = Regex("https?://github\\.com/([^/]+)/([^/]+)")
-        val match = regex.find(normalized)
-            ?: return@withContext Result.failure(IllegalArgumentException("Valid GitHub URL daalein (e.g. https://github.com/open-jarvis/openjarvis)"))
+    suspend fun inspectGitHubRepoLive(repoUrl: String, githubToken: String = ""): Result<GitHubRepoSnapshot> = withContext(Dispatchers.IO) {
+        val ref = com.example.ota.LiveOtaConfigManager.parseGitHubRepoRef(repoUrl)
+            ?: return@withContext Result.failure(IllegalArgumentException("Valid GitHub URL ya owner/repo daalein (e.g. open-jarvis/openjarvis)"))
 
-        val owner = match.groupValues[1]
-        val repo = match.groupValues[2]
+        val owner = ref.first
+        val repo = ref.second
 
-        val metaReq = Request.Builder()
-            .url("https://api.github.com/repos/$owner/$repo")
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "Bablu-Android-Assistant")
-            .build()
+        fun ghReq(url: String): Request {
+            val b = Request.Builder()
+                .url(url)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "Bablu-Android-Assistant")
+            if (githubToken.isNotBlank()) {
+                b.header("Authorization", "Bearer ${githubToken.trim()}")
+            }
+            return b.build()
+        }
 
         var desc = "GitHub repository"
         var stars = 0
@@ -131,28 +134,33 @@ class ReaEccEngine(
         var language = "Unknown"
         var license = "Unspecified"
 
-        runCatching {
-            http.newCall(metaReq).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val obj = JSONObject(resp.body?.string().orEmpty())
-                    desc = obj.optString("description", "").ifBlank { desc }
-                    stars = obj.optInt("stargazers_count", 0)
-                    forks = obj.optInt("forks_count", 0)
-                    language = obj.optString("language", "Unknown").ifBlank { "Unknown" }
-                    license = obj.optJSONObject("license")?.optString("spdx_id", "Unspecified") ?: "Unspecified"
+        val metaOutcome = runCatching {
+            http.newCall(ghReq("https://api.github.com/repos/$owner/$repo")).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val apiMsg = runCatching { JSONObject(raw).optString("message") }.getOrNull().orEmpty()
+                    val hint = if (resp.code == 404) {
+                        "HTTP 404: Repo '$owner/$repo' nahi mila ya Private hai (Live Updates mein GitHub Token add karein)."
+                    } else {
+                        "GitHub HTTP ${resp.code} ${apiMsg}".trim()
+                    }
+                    error(hint)
                 }
+                val obj = JSONObject(raw)
+                desc = obj.optString("description", "").ifBlank { desc }
+                stars = obj.optInt("stargazers_count", 0)
+                forks = obj.optInt("forks_count", 0)
+                language = obj.optString("language", "Unknown").ifBlank { "Unknown" }
+                license = obj.optJSONObject("license")?.optString("spdx_id", "Unspecified") ?: "Unspecified"
             }
+        }
+        if (metaOutcome.isFailure) {
+            return@withContext Result.failure(metaOutcome.exceptionOrNull() ?: IllegalStateException("GitHub repo inspect failed"))
         }
 
         val entries = mutableListOf<String>()
-        val treeReq = Request.Builder()
-            .url("https://api.github.com/repos/$owner/$repo/contents")
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "Bablu-Android-Assistant")
-            .build()
-
         runCatching {
-            http.newCall(treeReq).execute().use { resp ->
+            http.newCall(ghReq("https://api.github.com/repos/$owner/$repo/contents")).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val arr = JSONArray(resp.body?.string().orEmpty())
                     for (i in 0 until arr.length().coerceAtMost(24)) {

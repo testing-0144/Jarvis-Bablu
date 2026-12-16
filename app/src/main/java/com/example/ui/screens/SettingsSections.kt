@@ -235,7 +235,8 @@ fun ModelsAndKeysSection(
                 customBaseUrl = nextUrl,
                 customApiKey = nextCus,
                 elevenLabsKey = elevenKey,
-                googleCloudTtsKey = googleTtsKey
+                googleCloudTtsKey = googleTtsKey,
+                githubToken = storedKeys.githubToken
             )
         )
     }

@@ -682,17 +682,51 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
         ttsManager.speak(sample, overrideSilentCheck = true)
     }
 
-    fun syncLiveOtaNow(manifestUrl: String, releaseUrl: String, autoSync: Boolean) {
+    fun syncLiveOtaNow(
+        manifestUrl: String,
+        releaseUrl: String,
+        autoSync: Boolean,
+        githubToken: String? = null
+    ) {
         viewModelScope.launch {
             _isSyncingOta.value = true
+            val resolvedToken = if (githubToken != null) {
+                val curKeys = repo.keyVault.getSnapshot()
+                val cleanedToken = com.example.brain.ApiKeyClassifier.sanitizeKey(githubToken)
+                if (cleanedToken != curKeys.githubToken) {
+                    repo.keyVault.saveAllKeys(curKeys.copy(githubToken = cleanedToken))
+                }
+                cleanedToken
+            } else {
+                repo.keyVault.getSnapshot().githubToken
+            }
             liveOtaManager.saveUrlsAndAutoSync(manifestUrl, releaseUrl, autoSync)
-            val res = liveOtaManager.syncNow(manifestUrl, releaseUrl)
+            val res = liveOtaManager.syncNow(manifestUrl, releaseUrl, resolvedToken)
             _isSyncingOta.value = false
             res.onSuccess { msg ->
                 _updateDialogDismissed.value = false
                 _statusBanner.value = "Live Sync: $msg"
             }.onFailure { err ->
                 _statusBanner.value = "Sync failed: ${err.message ?: "URL check karein"}"
+            }
+        }
+    }
+
+    fun pushLiveConfigToGitHub(repoOrManifestInput: String, githubToken: String) {
+        viewModelScope.launch {
+            _isSyncingOta.value = true
+            val cleanedToken = com.example.brain.ApiKeyClassifier.sanitizeKey(githubToken)
+            val curKeys = repo.keyVault.getSnapshot()
+            if (cleanedToken != curKeys.githubToken && cleanedToken.isNotBlank()) {
+                repo.keyVault.saveAllKeys(curKeys.copy(githubToken = cleanedToken))
+            }
+            val effectiveToken = cleanedToken.ifBlank { curKeys.githubToken }
+            val res = liveOtaManager.pushLiveConfigToGitHub(repoOrManifestInput, effectiveToken)
+            _isSyncingOta.value = false
+            res.onSuccess { msg ->
+                _statusBanner.value = msg
+            }.onFailure { err ->
+                _statusBanner.value = err.message ?: "GitHub push failed"
             }
         }
     }
@@ -1159,12 +1193,14 @@ Sensitive Permissions: ${appInfo.dangerousPermissions.joinToString(", ").ifBlank
     fun inspectGitHubRepoFull(url: String) {
         viewModelScope.launch {
             _isInspectingRepo.value = true
+            val ghToken = repo.keyVault.getSnapshot().githubToken
             val planRes = terminalRunner.inspectGitHubRepo(url)
-            val snapRes = reaEccEngine.inspectGitHubRepoLive(url)
+            val snapRes = reaEccEngine.inspectGitHubRepoLive(url, ghToken)
             _isInspectingRepo.value = false
             planRes.onSuccess { _repoInstallPlan.value = it }
                 .onFailure { _statusBanner.value = it.message ?: "Repo inspect failed" }
             snapRes.onSuccess { _githubRepoSnapshot.value = it }
+                .onFailure { _statusBanner.value = it.message ?: "GitHub inspect failed" }
         }
     }
 

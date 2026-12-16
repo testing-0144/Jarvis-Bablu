@@ -370,7 +370,8 @@ object ApiKeyClassifier {
             customBaseUrl = cusUrl,
             customApiKey = cusKey,
             elevenLabsKey = sanitizeKey(rawKeys.elevenLabsKey),
-            googleCloudTtsKey = sanitizeKey(rawKeys.googleCloudTtsKey)
+            googleCloudTtsKey = sanitizeKey(rawKeys.googleCloudTtsKey),
+            githubToken = sanitizeKey(rawKeys.githubToken)
         )
 
         val pred = preferredByDetection

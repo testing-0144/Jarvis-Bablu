@@ -49,7 +49,7 @@ class BabluApplication : Application() {
         repository = BabluRepository(this)
         safFileAssistant = SafFileAssistant(this)
         homeServerSkills = HomeServerSkills(repository)
-        liveOtaConfigManager = LiveOtaConfigManager(this)
+        liveOtaConfigManager = LiveOtaConfigManager(this, repository.keyVault)
         brainRouter = BrainRouter(this, repository, safFileAssistant, liveOtaConfigManager = liveOtaConfigManager)
         geofenceManager = GeofenceManager(this, repository)
         toolExecutor = PhoneToolExecutor(this, repository, geofenceManager, safFileAssistant)

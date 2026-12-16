@@ -500,7 +500,12 @@ private fun BabluMainShell(
                             },
                             onSetOfflineSttPreferred = { viewModel.setOfflineSttPreferred(it) },
                             onTestHindiVoice = { viewModel.testHindiVoice() },
-                            onSyncOta = { mUrl, rUrl, auto -> viewModel.syncLiveOtaNow(mUrl, rUrl, auto) },
+                            onSyncOta = { mUrl, rUrl, auto, ghTok ->
+                                viewModel.syncLiveOtaNow(mUrl, rUrl, auto, ghTok)
+                            },
+                            onPushLiveConfigToGitHub = { repoIn, ghTok ->
+                                viewModel.pushLiveConfigToGitHub(repoIn, ghTok)
+                            },
                             onSaveLivePrompt = { viewModel.saveLivePromptAddendum(it) },
                             onUpsertLiveSkill = { viewModel.upsertLiveSkill(it) },
                             onDeleteLiveSkill = { viewModel.deleteLiveSkill(it) },

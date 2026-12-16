@@ -3,6 +3,7 @@ package com.example.ota
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Base64
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -12,15 +13,19 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.BuildConfig
+import com.example.data.local.ApiKeyVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 
 private val Context.liveOtaStore: DataStore<Preferences> by preferencesDataStore(name = "bablu_live_ota")
@@ -52,7 +57,11 @@ data class LiveOtaState(
     val lastSyncStatus: String = "Built-in live skills active (no remote URL set yet)",
     val livePromptAddendum: String = "",
     val dynamicSkills: List<DynamicOtaSkill> = defaultSeedSkills(),
-    val availableUpdate: AppUpdateBanner? = null
+    val availableUpdate: AppUpdateBanner? = null,
+    val connectedRepoFullName: String = "",
+    val connectedRepoVisibility: String = "",
+    val connectedDefaultBranch: String = "",
+    val connectedPushedAt: String = ""
 )
 
 fun defaultSeedSkills(): List<DynamicOtaSkill> = listOf(
@@ -76,7 +85,10 @@ fun defaultSeedSkills(): List<DynamicOtaSkill> = listOf(
     )
 )
 
-class LiveOtaConfigManager(private val context: Context) {
+class LiveOtaConfigManager(
+    private val context: Context,
+    private val keyVault: ApiKeyVault? = null
+) {
 
     companion object {
         private val KEY_MANIFEST_URL = stringPreferencesKey("ota_manifest_url")
@@ -88,6 +100,99 @@ class LiveOtaConfigManager(private val context: Context) {
         private val KEY_PROMPT_ADDENDUM = stringPreferencesKey("ota_prompt_addendum")
         private val KEY_SKILLS_JSON = stringPreferencesKey("ota_skills_json")
         private val KEY_UPDATE_JSON = stringPreferencesKey("ota_update_json")
+        private val KEY_CONN_REPO = stringPreferencesKey("ota_conn_repo")
+        private val KEY_CONN_VISIBILITY = stringPreferencesKey("ota_conn_visibility")
+        private val KEY_CONN_BRANCH = stringPreferencesKey("ota_conn_branch")
+        private val KEY_CONN_PUSHED_AT = stringPreferencesKey("ota_conn_pushed_at")
+
+        private val ghWebRegex = Regex("""https?://github\.com/([^/\s]+)/([^/?#\s]+)(?:/(.*))?""", RegexOption.IGNORE_CASE)
+        private val ghRawRegex = Regex("""https?://raw\.githubusercontent\.com/([^/\s]+)/([^/\s]+)/([^/\s]+)/(.+)""", RegexOption.IGNORE_CASE)
+        private val ghApiRegex = Regex("""https?://api\.github\.com/repos/([^/\s]+)/([^/?#\s]+)(?:/(.*))?""", RegexOption.IGNORE_CASE)
+        private val ghShortRegex = Regex("""^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$""")
+
+        fun parseGitHubRepoRef(input: String): Pair<String, String>? {
+            val trimmed = input.trim().trimEnd('/').removeSuffix(".git")
+            if (trimmed.isBlank()) return null
+            ghWebRegex.find(trimmed)?.let { m ->
+                return m.groupValues[1] to m.groupValues[2].removeSuffix(".git")
+            }
+            ghRawRegex.find(trimmed)?.let { m ->
+                return m.groupValues[1] to m.groupValues[2]
+            }
+            ghApiRegex.find(trimmed)?.let { m ->
+                return m.groupValues[1] to m.groupValues[2]
+            }
+            ghShortRegex.find(trimmed)?.let { m ->
+                return m.groupValues[1] to m.groupValues[2].removeSuffix(".git")
+            }
+            return null
+        }
+
+        fun normalizeManifestUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isBlank()) return ""
+            ghRawRegex.find(trimmed)?.let { return trimmed }
+
+            val shortMatch = ghShortRegex.find(trimmed)
+            if (shortMatch != null) {
+                val owner = shortMatch.groupValues[1]
+                val repo = shortMatch.groupValues[2].removeSuffix(".git")
+                return "https://raw.githubusercontent.com/$owner/$repo/main/live-config.json"
+            }
+
+            val webMatch = ghWebRegex.find(trimmed) ?: return trimmed
+            val owner = webMatch.groupValues[1]
+            val repo = webMatch.groupValues[2].removeSuffix(".git")
+            val rest = webMatch.groupValues[3].trim().trimStart('/')
+            return when {
+                rest.startsWith("blob/") -> {
+                    val after = rest.removePrefix("blob/")
+                    "https://raw.githubusercontent.com/$owner/$repo/$after"
+                }
+                rest.startsWith("raw/") -> {
+                    val after = rest.removePrefix("raw/")
+                    "https://raw.githubusercontent.com/$owner/$repo/$after"
+                }
+                rest.startsWith("tree/") -> {
+                    val branch = rest.removePrefix("tree/").substringBefore('/').ifBlank { "main" }
+                    "https://raw.githubusercontent.com/$owner/$repo/$branch/live-config.json"
+                }
+                rest.isBlank() -> {
+                    "https://raw.githubusercontent.com/$owner/$repo/main/live-config.json"
+                }
+                else -> trimmed
+            }
+        }
+
+        fun normalizeReleaseUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isBlank()) return ""
+            if (trimmed.contains("api.github.com/repos/", ignoreCase = true)) return trimmed
+
+            val shortMatch = ghShortRegex.find(trimmed)
+            if (shortMatch != null) {
+                val owner = shortMatch.groupValues[1]
+                val repo = shortMatch.groupValues[2].removeSuffix(".git")
+                return "https://api.github.com/repos/$owner/$repo/releases/latest"
+            }
+
+            val rawMatch = ghRawRegex.find(trimmed)
+            if (rawMatch != null) {
+                return "https://api.github.com/repos/${rawMatch.groupValues[1]}/${rawMatch.groupValues[2]}/releases/latest"
+            }
+
+            val webMatch = ghWebRegex.find(trimmed) ?: return trimmed
+            val owner = webMatch.groupValues[1]
+            val repo = webMatch.groupValues[2].removeSuffix(".git")
+            return "https://api.github.com/repos/$owner/$repo/releases/latest"
+        }
+
+        fun suggestUrlsForRepo(repoInput: String, branch: String = "main"): Pair<String, String>? {
+            val ref = parseGitHubRepoRef(repoInput) ?: return null
+            val b = branch.ifBlank { "main" }
+            return "https://raw.githubusercontent.com/${ref.first}/${ref.second}/$b/live-config.json" to
+                "https://api.github.com/repos/${ref.first}/${ref.second}/releases/latest"
+        }
 
         fun sampleManifestTemplate(): String = """
             {
@@ -126,6 +231,8 @@ class LiveOtaConfigManager(private val context: Context) {
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
     val stateFlow: Flow<LiveOtaState> = context.liveOtaStore.data.map { p ->
         val rawSkills = p[KEY_SKILLS_JSON]
         val skills = if (rawSkills.isNullOrBlank()) {
@@ -143,7 +250,11 @@ class LiveOtaConfigManager(private val context: Context) {
             lastSyncStatus = p[KEY_LAST_STATUS] ?: "Built-in live skills active",
             livePromptAddendum = p[KEY_PROMPT_ADDENDUM].orEmpty(),
             dynamicSkills = skills,
-            availableUpdate = updateBanner
+            availableUpdate = updateBanner,
+            connectedRepoFullName = p[KEY_CONN_REPO].orEmpty(),
+            connectedRepoVisibility = p[KEY_CONN_VISIBILITY].orEmpty(),
+            connectedDefaultBranch = p[KEY_CONN_BRANCH].orEmpty(),
+            connectedPushedAt = p[KEY_CONN_PUSHED_AT].orEmpty()
         )
     }
 
@@ -154,9 +265,11 @@ class LiveOtaConfigManager(private val context: Context) {
         releaseCheckUrl: String,
         autoSyncOnLaunch: Boolean
     ) {
+        val normM = normalizeManifestUrl(manifestUrl)
+        val normR = normalizeReleaseUrl(releaseCheckUrl)
         context.liveOtaStore.edit { p ->
-            p[KEY_MANIFEST_URL] = manifestUrl.trim()
-            p[KEY_RELEASE_URL] = releaseCheckUrl.trim()
+            p[KEY_MANIFEST_URL] = normM
+            p[KEY_RELEASE_URL] = normR
             p[KEY_AUTO_SYNC] = autoSyncOnLaunch
         }
     }
@@ -203,77 +316,114 @@ class LiveOtaConfigManager(private val context: Context) {
         }
     }
 
+    private data class GitHubRepoMeta(
+        val fullName: String,
+        val defaultBranch: String,
+        val visibility: String,
+        val pushedAt: String
+    )
+
     suspend fun syncNow(
         manifestUrlOverride: String? = null,
-        releaseUrlOverride: String? = null
+        releaseUrlOverride: String? = null,
+        githubTokenOverride: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val cur = getSnapshot()
-        val mUrl = (manifestUrlOverride ?: cur.manifestUrl).trim()
-        val rUrl = (releaseUrlOverride ?: cur.releaseCheckUrl).trim()
+        val rawM = (manifestUrlOverride ?: cur.manifestUrl).trim()
+        val rawR = (releaseUrlOverride ?: cur.releaseCheckUrl).trim()
+        val mUrl = normalizeManifestUrl(rawM)
+        val rUrl = normalizeReleaseUrl(rawR)
         if (mUrl.isBlank() && rUrl.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("Manifest JSON URL ya GitHub Releases URL daalein."))
+            return@withContext Result.failure(IllegalArgumentException("Manifest JSON URL ya GitHub Repo URL daalein."))
         }
+
+        val token = (githubTokenOverride ?: keyVault?.getSnapshot()?.githubToken.orEmpty()).trim()
 
         val summaries = mutableListOf<String>()
         var nextVersion = cur.configVersion
         var nextAddendum = cur.livePromptAddendum
         var nextSkills = cur.dynamicSkills
         var nextUpdate = cur.availableUpdate
+        var connRepo = cur.connectedRepoFullName
+        var connVis = cur.connectedRepoVisibility
+        var connBranch = cur.connectedDefaultBranch
+        var connPushed = cur.connectedPushedAt
 
-        if (mUrl.isNotBlank()) {
-            val res = fetchJson(mUrl)
-            if (res.isFailure) {
-                val msg = res.exceptionOrNull()?.message ?: "Manifest fetch failed"
-                recordSyncStatus("Sync failed: $msg")
-                return@withContext Result.failure(IllegalStateException(msg))
+        val repoRef = parseGitHubRepoRef(mUrl) ?: parseGitHubRepoRef(rUrl)
+        var repoMeta: GitHubRepoMeta? = null
+        var repoProbeError: String? = null
+
+        if (repoRef != null && (mUrl.contains("github", ignoreCase = true) || rUrl.contains("github", ignoreCase = true))) {
+            val metaRes = fetchGitHubRepoMeta(repoRef.first, repoRef.second, token)
+            metaRes.onSuccess { meta ->
+                repoMeta = meta
+                connRepo = meta.fullName
+                connVis = meta.visibility
+                connBranch = meta.defaultBranch
+                connPushed = meta.pushedAt
+                summaries.add("GitHub ${meta.fullName} (${meta.visibility}) linked")
+            }.onFailure { err ->
+                repoProbeError = err.message
             }
-            val json = res.getOrThrow()
-            nextVersion = json.optInt("config_version", cur.configVersion)
-            if (json.has("prompt_addendum")) {
-                nextAddendum = json.optString("prompt_addendum", "").trim()
-            }
-            val remoteArr = json.optJSONArray("skills")
-            if (remoteArr != null) {
-                val remoteSkills = mutableListOf<DynamicOtaSkill>()
-                for (i in 0 until remoteArr.length()) {
-                    val obj = remoteArr.optJSONObject(i) ?: continue
-                    val title = obj.optString("title", "").trim()
-                    if (title.isBlank()) continue
-                    val id = obj.optString("id", "").trim().ifBlank { "remote_${i + 1}" }
-                    remoteSkills.add(
-                        DynamicOtaSkill(
-                            id = id,
-                            title = title,
-                            triggerPhrase = obj.optString("trigger_phrase", "").trim(),
-                            category = obj.optString("category", "Remote OTA").trim(),
-                            promptTemplate = obj.optString("prompt_template", "").trim(),
-                            terminalCommand = obj.optString("terminal_command", "").trim(),
-                            isRemote = true
-                        )
-                    )
-                }
-                val localOnly = cur.dynamicSkills.filter { !it.isRemote && remoteSkills.none { r -> r.id == it.id } }
-                nextSkills = remoteSkills + localOnly
-            }
-            json.optJSONObject("app_update")?.let { upd ->
-                val latestCode = upd.optInt("latest_version_code", BuildConfig.VERSION_CODE)
-                val latestName = upd.optString("latest_version_name", BuildConfig.VERSION_NAME)
-                val dlUrl = upd.optString("download_url", "").trim()
-                val notes = upd.optString("notes", "").trim()
-                nextUpdate = AppUpdateBanner(
-                    latestVersionName = latestName,
-                    latestVersionCode = latestCode,
-                    downloadUrl = dlUrl,
-                    releaseNotes = notes,
-                    isUpdateAvailable = latestCode > BuildConfig.VERSION_CODE && dlUrl.isNotBlank()
-                )
-            }
-            summaries.add("Config v$nextVersion synced (${nextSkills.size} live skills)")
         }
 
+        var manifestError: String? = null
+        if (mUrl.isNotBlank()) {
+            val res = fetchManifestWithGitHubFallback(mUrl, repoRef, repoMeta, token)
+            if (res.isSuccess) {
+                val json = res.getOrThrow()
+                nextVersion = json.optInt("config_version", cur.configVersion)
+                if (json.has("prompt_addendum")) {
+                    nextAddendum = json.optString("prompt_addendum", "").trim()
+                }
+                val remoteArr = json.optJSONArray("skills")
+                if (remoteArr != null) {
+                    val remoteSkills = mutableListOf<DynamicOtaSkill>()
+                    for (i in 0 until remoteArr.length()) {
+                        val obj = remoteArr.optJSONObject(i) ?: continue
+                        val title = obj.optString("title", "").trim()
+                        if (title.isBlank()) continue
+                        val id = obj.optString("id", "").trim().ifBlank { "remote_${i + 1}" }
+                        remoteSkills.add(
+                            DynamicOtaSkill(
+                                id = id,
+                                title = title,
+                                triggerPhrase = obj.optString("trigger_phrase", "").trim(),
+                                category = obj.optString("category", "Remote OTA").trim(),
+                                promptTemplate = obj.optString("prompt_template", "").trim(),
+                                terminalCommand = obj.optString("terminal_command", "").trim(),
+                                isRemote = true
+                            )
+                        )
+                    }
+                    val localOnly = cur.dynamicSkills.filter { !it.isRemote && remoteSkills.none { r -> r.id == it.id } }
+                    nextSkills = remoteSkills + localOnly
+                }
+                json.optJSONObject("app_update")?.let { upd ->
+                    val latestCode = upd.optInt("latest_version_code", BuildConfig.VERSION_CODE)
+                    val latestName = upd.optString("latest_version_name", BuildConfig.VERSION_NAME)
+                    val dlUrl = upd.optString("download_url", "").trim()
+                    val notes = upd.optString("notes", "").trim()
+                    nextUpdate = AppUpdateBanner(
+                        latestVersionName = latestName,
+                        latestVersionCode = latestCode,
+                        downloadUrl = dlUrl,
+                        releaseNotes = notes,
+                        isUpdateAvailable = latestCode > BuildConfig.VERSION_CODE && dlUrl.isNotBlank()
+                    )
+                }
+                summaries.add("Config v$nextVersion synced (${nextSkills.size} live skills)")
+            } else {
+                manifestError = res.exceptionOrNull()?.message ?: "Manifest fetch failed"
+            }
+        }
+
+        var releaseCheckedOk = false
+        var releaseError: String? = null
         if (rUrl.isNotBlank()) {
-            val rRes = fetchJson(rUrl)
+            val rRes = fetchReleaseWithFallback(rUrl, repoRef, token)
             if (rRes.isSuccess) {
+                releaseCheckedOk = true
                 val obj = rRes.getOrThrow()
                 val parsedUpdate = parseReleaseJson(obj)
                 if (parsedUpdate != null) {
@@ -285,8 +435,32 @@ class LiveOtaConfigManager(private val context: Context) {
                             "App up to date (${BuildConfig.VERSION_NAME})"
                         }
                     )
+                } else {
+                    summaries.add("No published APK release yet")
                 }
+            } else {
+                releaseError = rRes.exceptionOrNull()?.message
             }
+        }
+
+        // Only fail if neither manifest nor GitHub repo nor release endpoint succeeded
+        if (manifestError != null && repoMeta == null && !releaseCheckedOk) {
+            val reason = when {
+                repoProbeError != null && repoRef != null ->
+                    "GitHub '${repoRef.first}/${repoRef.second}' connect nahi ho paya ($repoProbeError). Private repo ho toh GitHub Token (ghp_...) add karein."
+                manifestError.contains("404") ->
+                    "HTTP 404 — File/Repo URL check karein (ya private repo ke liye GitHub Token add karein)."
+                else -> manifestError
+            }
+            recordSyncStatus("Sync failed: $reason")
+            return@withContext Result.failure(IllegalStateException(reason))
+        }
+
+        if (manifestError != null && repoMeta != null) {
+            summaries.add("live-config.json repo par abhi missing hai (neeche 'Push live-config.json' se create kar sakte hain)")
+        } else if (releaseError != null && !releaseCheckedOk && summaries.isEmpty()) {
+            recordSyncStatus("Sync failed: $releaseError")
+            return@withContext Result.failure(IllegalStateException(releaseError))
         }
 
         val now = System.currentTimeMillis()
@@ -298,6 +472,10 @@ class LiveOtaConfigManager(private val context: Context) {
             p[KEY_LAST_SYNC_MS] = now
             p[KEY_LAST_STATUS] = finalMsg
             p[KEY_PROMPT_ADDENDUM] = nextAddendum
+            p[KEY_CONN_REPO] = connRepo
+            p[KEY_CONN_VISIBILITY] = connVis
+            p[KEY_CONN_BRANCH] = connBranch
+            p[KEY_CONN_PUSHED_AT] = connPushed
             val arr = JSONArray()
             nextSkills.forEach { s ->
                 arr.put(JSONObject().apply {
@@ -322,6 +500,177 @@ class LiveOtaConfigManager(private val context: Context) {
             }
         }
         Result.success(finalMsg)
+    }
+
+    suspend fun pushLiveConfigToGitHub(
+        repoOrManifestInput: String,
+        tokenOverride: String = "",
+        customJson: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val ref = parseGitHubRepoRef(repoOrManifestInput)
+            ?: return@withContext Result.failure(IllegalArgumentException("Valid GitHub repo daalein (e.g. owner/repo ya https://github.com/owner/repo)."))
+        val token = tokenOverride.trim().ifBlank { keyVault?.getSnapshot()?.githubToken.orEmpty().trim() }
+        if (token.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("GitHub par live-config.json push karne ke liye GitHub Personal Access Token (Contents: Read & Write) daalein."))
+        }
+
+        val owner = ref.first
+        val repo = ref.second
+        val metaRes = fetchGitHubRepoMeta(owner, repo, token)
+        if (metaRes.isFailure) {
+            return@withContext Result.failure(IllegalStateException("Repo access failed: ${metaRes.exceptionOrNull()?.message}"))
+        }
+        val branch = metaRes.getOrThrow().defaultBranch.ifBlank { "main" }
+
+        val cur = getSnapshot()
+        val payloadJson = customJson?.trim()?.takeIf { it.isNotBlank() } ?: buildCurrentManifestJson(cur)
+        val contentsUrl = "https://api.github.com/repos/$owner/$repo/contents/live-config.json"
+
+        var existingSha: String? = null
+        runCatching {
+            val getReq = buildGitHubRequest("$contentsUrl?ref=$branch", token).build()
+            http.newCall(getReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val existing = JSONObject(resp.body?.string().orEmpty())
+                    existingSha = existing.optString("sha").takeIf { it.isNotBlank() }
+                }
+            }
+        }
+
+        val encodedContent = Base64.encodeToString(payloadJson.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+        val putBody = JSONObject().apply {
+            put("message", "Update Bablu live-config.json from Android app")
+            put("content", encodedContent)
+            put("branch", branch)
+            if (existingSha != null) put("sha", existingSha)
+        }
+        val putReq = buildGitHubRequest(contentsUrl, token)
+            .put(putBody.toString().toRequestBody(jsonMedia))
+            .build()
+
+        http.newCall(putReq).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val msg = runCatching { JSONObject(raw).optString("message") }.getOrNull()?.ifBlank { "HTTP ${resp.code}" } ?: "HTTP ${resp.code}"
+                return@withContext Result.failure(IllegalStateException("GitHub push fail ($msg). Token mein 'Contents: Read & Write' permission check karein."))
+            }
+        }
+
+        val rawUrl = "https://raw.githubusercontent.com/$owner/$repo/$branch/live-config.json"
+        val relUrl = "https://api.github.com/repos/$owner/$repo/releases/latest"
+        syncNow(manifestUrlOverride = rawUrl, releaseUrlOverride = relUrl, githubTokenOverride = token)
+        Result.success("live-config.json pushed to $owner/$repo ($branch) & synced!")
+    }
+
+    private fun buildCurrentManifestJson(state: LiveOtaState): String {
+        val root = JSONObject()
+        root.put("config_version", state.configVersion + 1)
+        root.put(
+            "prompt_addendum",
+            state.livePromptAddendum.ifBlank { "Always reply clearly in warm Hinglish." }
+        )
+        val arr = JSONArray()
+        state.dynamicSkills.forEach { s ->
+            arr.put(JSONObject().apply {
+                put("id", s.id)
+                put("title", s.title)
+                put("trigger_phrase", s.triggerPhrase)
+                put("category", s.category)
+                put("prompt_template", s.promptTemplate)
+                put("terminal_command", s.terminalCommand)
+            })
+        }
+        root.put("skills", arr)
+        root.put("app_update", JSONObject().apply {
+            put("latest_version_code", BuildConfig.VERSION_CODE)
+            put("latest_version_name", BuildConfig.VERSION_NAME)
+            put("download_url", "https://github.com/${state.connectedRepoFullName.ifBlank { "owner/repo" }}/releases/latest")
+            put("notes", "Bablu OTA Config")
+        })
+        return root.toString(2)
+    }
+
+    private fun buildGitHubRequest(url: String, token: String, acceptHeader: String = "application/vnd.github+json"): Request.Builder {
+        val builder = Request.Builder()
+            .url(url)
+            .header("Accept", acceptHeader)
+            .header("User-Agent", "Bablu-Android-OTA")
+        if (token.isNotBlank() && (url.contains("api.github.com", ignoreCase = true) || url.contains("githubusercontent.com", ignoreCase = true) || url.contains("github.com", ignoreCase = true))) {
+            builder.header("Authorization", "Bearer $token")
+        }
+        return builder
+    }
+
+    private fun fetchGitHubRepoMeta(owner: String, repo: String, token: String): Result<GitHubRepoMeta> = runCatching {
+        val req = buildGitHubRequest("https://api.github.com/repos/$owner/$repo", token).build()
+        http.newCall(req).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val msg = runCatching { JSONObject(raw).optString("message") }.getOrNull()?.ifBlank { "HTTP ${resp.code}" } ?: "HTTP ${resp.code}"
+                error("HTTP ${resp.code} ($msg)")
+            }
+            val obj = JSONObject(raw)
+            GitHubRepoMeta(
+                fullName = obj.optString("full_name", "$owner/$repo"),
+                defaultBranch = obj.optString("default_branch", "main").ifBlank { "main" },
+                visibility = if (obj.optBoolean("private", false)) "Private" else "Public",
+                pushedAt = obj.optString("pushed_at", "").take(10)
+            )
+        }
+    }
+
+    private fun fetchManifestWithGitHubFallback(
+        primaryUrl: String,
+        repoRef: Pair<String, String>?,
+        repoMeta: GitHubRepoMeta?,
+        token: String
+    ): Result<JSONObject> {
+        val firstAttempt = fetchJson(primaryUrl, token)
+        if (firstAttempt.isSuccess || repoRef == null) return firstAttempt
+
+        val (owner, repo) = repoRef
+        val branches = listOfNotNull(repoMeta?.defaultBranch, "main", "master").distinct()
+        val rawMatch = ghRawRegex.find(primaryUrl)
+        val requestedFile = rawMatch?.groupValues?.getOrNull(4)?.trimStart('/') ?: "live-config.json"
+        val files = listOf(requestedFile, "live-config.json", "bablu-live.json", "bablu.json").distinct()
+
+        for (branch in branches) {
+            for (file in files) {
+                val apiContentsUrl = "https://api.github.com/repos/$owner/$repo/contents/$file?ref=$branch"
+                val apiTry = fetchJson(apiContentsUrl, token, acceptHeader = "application/vnd.github.raw")
+                if (apiTry.isSuccess) return apiTry
+
+                val rawCandidate = "https://raw.githubusercontent.com/$owner/$repo/$branch/$file"
+                if (rawCandidate != primaryUrl) {
+                    val rawTry = fetchJson(rawCandidate, token)
+                    if (rawTry.isSuccess) return rawTry
+                }
+            }
+        }
+        return firstAttempt
+    }
+
+    private fun fetchReleaseWithFallback(
+        primaryUrl: String,
+        repoRef: Pair<String, String>?,
+        token: String
+    ): Result<JSONObject> {
+        val first = fetchJson(primaryUrl, token)
+        if (first.isSuccess) return first
+
+        if (repoRef != null && primaryUrl.contains("/releases/latest", ignoreCase = true)) {
+            val listUrl = "https://api.github.com/repos/${repoRef.first}/${repoRef.second}/releases?per_page=1"
+            val listRes = runCatching {
+                val req = buildGitHubRequest(listUrl, token).build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    val arr = JSONArray(resp.body?.string().orEmpty())
+                    if (arr.length() > 0) arr.getJSONObject(0) else JSONObject()
+                }
+            }
+            if (listRes.isSuccess) return listRes
+        }
+        return first
     }
 
     fun openReleaseDownloadUrl(url: String): Boolean {
@@ -351,12 +700,12 @@ class LiveOtaConfigManager(private val context: Context) {
         context.liveOtaStore.edit { p -> p[KEY_LAST_STATUS] = status }
     }
 
-    private fun fetchJson(url: String): Result<JSONObject> = runCatching {
-        val req = Request.Builder()
-            .url(url)
-            .header("Accept", "application/json")
-            .header("User-Agent", "Bablu-Android-OTA")
-            .build()
+    private fun fetchJson(
+        url: String,
+        token: String = "",
+        acceptHeader: String = "application/json"
+    ): Result<JSONObject> = runCatching {
+        val req = buildGitHubRequest(url, token, acceptHeader).build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code}")
             val raw = resp.body?.string().orEmpty()
@@ -365,8 +714,6 @@ class LiveOtaConfigManager(private val context: Context) {
     }
 
     private fun parseReleaseJson(obj: JSONObject): AppUpdateBanner? {
-        // Supports both custom {latest_version_code, latest_version_name, download_url, notes}
-        // AND GitHub Releases API {tag_name, html_url, body, assets:[{browser_download_url}]}
         if (obj.has("latest_version_code")) {
             val code = obj.optInt("latest_version_code", BuildConfig.VERSION_CODE)
             val name = obj.optString("latest_version_name", BuildConfig.VERSION_NAME)

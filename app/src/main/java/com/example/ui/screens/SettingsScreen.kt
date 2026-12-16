@@ -109,7 +109,8 @@ fun SettingsScreen(
     onSaveTts: (TtsEngine, Float, VoicePersona, Boolean) -> Unit,
     onSetOfflineSttPreferred: (Boolean) -> Unit,
     onTestHindiVoice: () -> Unit,
-    onSyncOta: (String, String, Boolean) -> Unit,
+    onSyncOta: (String, String, Boolean, String) -> Unit,
+    onPushLiveConfigToGitHub: (String, String) -> Unit = { _, _ -> },
     onSaveLivePrompt: (String) -> Unit,
     onUpsertLiveSkill: (DynamicOtaSkill) -> Unit,
     onDeleteLiveSkill: (String) -> Unit,
@@ -250,8 +251,10 @@ fun SettingsScreen(
                 SettingsSubPage.LIVE_UPDATES -> item {
                     LiveUpdatesAndSkillsSection(
                         liveOtaState = liveOtaState,
+                        savedGithubToken = storedKeys.githubToken,
                         isSyncingOta = isSyncingOta,
                         onSyncOta = onSyncOta,
+                        onPushLiveConfigToGitHub = onPushLiveConfigToGitHub,
                         onSaveLivePrompt = onSaveLivePrompt,
                         onUpsertLiveSkill = onUpsertLiveSkill,
                         onDeleteLiveSkill = onDeleteLiveSkill,

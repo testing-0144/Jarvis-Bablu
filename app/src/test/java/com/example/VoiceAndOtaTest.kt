@@ -256,4 +256,42 @@ class VoiceAndOtaTest {
             repo.database.close()
         }
     }
+
+    @Test
+    fun `liveOta normalizes github web urls and persists encrypted githubToken`() = runBlocking {
+        assertEquals(
+            "https://raw.githubusercontent.com/testing-0144/Jarvis-Bablu/main/live-config.json",
+            LiveOtaConfigManager.normalizeManifestUrl("https://github.com/testing-0144/Jarvis-Bablu/blob/main/live-config.json")
+        )
+        assertEquals(
+            "https://api.github.com/repos/testing-0144/Jarvis-Bablu/releases/latest",
+            LiveOtaConfigManager.normalizeReleaseUrl("https://github.com/testing-0144/Jarvis-Bablu/releases/latest")
+        )
+        val suggested = LiveOtaConfigManager.suggestUrlsForRepo("testing-0144/Jarvis-Bablu")
+        assertNotNull(suggested)
+        assertEquals(
+            "https://raw.githubusercontent.com/testing-0144/Jarvis-Bablu/main/live-config.json",
+            suggested!!.first
+        )
+        assertEquals(
+            "https://api.github.com/repos/testing-0144/Jarvis-Bablu/releases/latest",
+            suggested.second
+        )
+
+        val context = RuntimeEnvironment.getApplication()
+        val repo = BabluRepository(context)
+        try {
+            repo.keyVault.saveAllKeys(
+                StoredKeysSnapshot(
+                    geminiKey = "AIzaTest1234567890",
+                    githubToken = "Bearer ghp_privateRepoToken999"
+                )
+            )
+            val snap = repo.keyVault.getSnapshot()
+            assertEquals("ghp_privateRepoToken999", snap.githubToken)
+            assertEquals("AIzaTest1234567890", snap.geminiKey)
+        } finally {
+            repo.database.close()
+        }
+    }
 }

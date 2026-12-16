@@ -469,14 +469,15 @@ class TerminalRunner(
             lower.startsWith("rea repo ") -> {
                 val url = trimmed.substringAfter("repo ").trim()
                 _isRunning.value = true
-                val snapRes = reaEccEngine?.inspectGitHubRepoLive(url)
+                val ghToken = repository?.keyVault?.getSnapshot()?.githubToken.orEmpty()
+                val snapRes = reaEccEngine?.inspectGitHubRepoLive(url, ghToken)
                 _isRunning.value = false
                 snapRes?.onSuccess { s ->
                     appendLine("=== REA REPO: ${s.owner}/${s.repo} ===", kind = TerminalLineKind.HEADER)
                     appendLine("Stack   : ${s.detectedStack} | Stars: ${s.stars} | Forks: ${s.forks}")
                     appendLine("License : ${s.license}")
                     appendLine("Desc    : ${s.description}")
-                    appendLine("Files   : ${s.topEntries.joinToString(", ").ifBlank { "(API rate-limited, try Install Repo card)" }}")
+                    appendLine("Files   : ${s.topEntries.joinToString(", ").ifBlank { "(Repo empty ya no root files)" }}")
                 }?.onFailure { err ->
                     appendLine("REA repo failed: ${err.message}", isError = true)
                 }
@@ -660,17 +661,17 @@ class TerminalRunner(
     }
 
     suspend fun inspectGitHubRepo(repoUrl: String): Result<RepoInstallPlan> = withContext(Dispatchers.IO) {
-        val normalized = repoUrl.trim().removeSuffix("/").removeSuffix(".git")
-        val regex = Regex("https?://github\\.com/([^/]+)/([^/]+)")
-        val match = regex.find(normalized)
-            ?: return@withContext Result.failure(IllegalArgumentException("Valid GitHub URL daalein (e.g. https://github.com/owner/repo)"))
+        val ref = com.example.ota.LiveOtaConfigManager.parseGitHubRepoRef(repoUrl)
+            ?: return@withContext Result.failure(IllegalArgumentException("Valid GitHub URL ya owner/repo daalein (e.g. https://github.com/owner/repo)"))
 
-        val owner = match.groupValues[1]
-        val repo = match.groupValues[2]
+        val owner = ref.first
+        val repo = ref.second
+        val normalized = "https://github.com/$owner/$repo"
+        val ghToken = repository?.keyVault?.getSnapshot()?.githubToken.orEmpty()
 
-        val hasPackageJson = checkRawFileExists(owner, repo, "package.json")
-        val hasPyproject = checkRawFileExists(owner, repo, "pyproject.toml")
-        val hasRequirements = checkRawFileExists(owner, repo, "requirements.txt")
+        val hasPackageJson = checkRawFileExists(owner, repo, "package.json", ghToken)
+        val hasPyproject = checkRawFileExists(owner, repo, "pyproject.toml", ghToken)
+        val hasRequirements = checkRawFileExists(owner, repo, "requirements.txt", ghToken)
 
         val (stack, cmds) = when {
             hasPackageJson -> "Node.js (package.json)" to listOf(
@@ -708,14 +709,26 @@ class TerminalRunner(
         )
     }
 
-    private fun checkRawFileExists(owner: String, repo: String, file: String): Boolean {
+    private fun checkRawFileExists(owner: String, repo: String, file: String, ghToken: String): Boolean {
         for (branch in listOf("main", "master")) {
-            val req = Request.Builder()
+            val apiUrl = "https://api.github.com/repos/$owner/$repo/contents/$file?ref=$branch"
+            val apiReqBuilder = Request.Builder()
+                .url(apiUrl)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "Bablu-Android-Assistant")
+                .head()
+            if (ghToken.isNotBlank()) apiReqBuilder.header("Authorization", "Bearer ${ghToken.trim()}")
+            if (runCatching { http.newCall(apiReqBuilder.build()).execute().use { it.isSuccessful } }.getOrDefault(false)) {
+                return true
+            }
+
+            val reqBuilder = Request.Builder()
                 .url("https://raw.githubusercontent.com/$owner/$repo/$branch/$file")
                 .head()
-                .build()
-            val ok = runCatching { http.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
-            if (ok) return true
+            if (ghToken.isNotBlank()) reqBuilder.header("Authorization", "Bearer ${ghToken.trim()}")
+            if (runCatching { http.newCall(reqBuilder.build()).execute().use { it.isSuccessful } }.getOrDefault(false)) {
+                return true
+            }
         }
         return false
     }

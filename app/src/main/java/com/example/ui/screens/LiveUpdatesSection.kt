@@ -15,11 +15,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudSync
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -43,6 +47,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.ota.DynamicOtaSkill
@@ -58,8 +64,10 @@ import java.util.UUID
 @Composable
 fun LiveUpdatesAndSkillsSection(
     liveOtaState: LiveOtaState,
+    savedGithubToken: String = "",
     isSyncingOta: Boolean,
-    onSyncOta: (manifestUrl: String, releaseUrl: String, autoSync: Boolean) -> Unit,
+    onSyncOta: (manifestUrl: String, releaseUrl: String, autoSync: Boolean, githubToken: String) -> Unit,
+    onPushLiveConfigToGitHub: (repoInput: String, githubToken: String) -> Unit = { _, _ -> },
     onSaveLivePrompt: (String) -> Unit,
     onUpsertLiveSkill: (DynamicOtaSkill) -> Unit,
     onDeleteLiveSkill: (String) -> Unit,
@@ -71,6 +79,16 @@ fun LiveUpdatesAndSkillsSection(
 
     var manifestUrl by remember(liveOtaState.manifestUrl) { mutableStateOf(liveOtaState.manifestUrl) }
     var releaseUrl by remember(liveOtaState.releaseCheckUrl) { mutableStateOf(liveOtaState.releaseCheckUrl) }
+    var githubRepoInput by remember(liveOtaState.connectedRepoFullName, liveOtaState.manifestUrl, liveOtaState.releaseCheckUrl) {
+        val inferred = liveOtaState.connectedRepoFullName.ifBlank {
+            val ref = LiveOtaConfigManager.parseGitHubRepoRef(liveOtaState.manifestUrl)
+                ?: LiveOtaConfigManager.parseGitHubRepoRef(liveOtaState.releaseCheckUrl)
+            if (ref != null) "${ref.first}/${ref.second}" else ""
+        }
+        mutableStateOf(inferred)
+    }
+    var githubToken by remember(savedGithubToken) { mutableStateOf(savedGithubToken) }
+    var showGhToken by remember { mutableStateOf(false) }
     var autoSync by remember(liveOtaState.autoSyncOnLaunch) { mutableStateOf(liveOtaState.autoSyncOnLaunch) }
     var promptAddendum by remember(liveOtaState.livePromptAddendum) { mutableStateOf(liveOtaState.livePromptAddendum) }
 
@@ -93,6 +111,25 @@ fun LiveUpdatesAndSkillsSection(
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
+                if (liveOtaState.connectedRepoFullName.isNotBlank()) {
+                    Surface(
+                        color = ext.success.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ext.success.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val branchTag = liveOtaState.connectedDefaultBranch.ifBlank { "main" }
+                        val visTag = liveOtaState.connectedRepoVisibility.ifBlank { "GitHub" }
+                        val pushed = if (liveOtaState.connectedPushedAt.isNotBlank()) " • Pushed ${liveOtaState.connectedPushedAt}" else ""
+                        Text(
+                            text = "LIVE GitHub: ${liveOtaState.connectedRepoFullName} • $visTag • $branchTag$pushed",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            color = ext.success,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
                 Text(
                     text = liveOtaState.lastSyncStatus,
                     style = MaterialTheme.typography.bodySmall,
@@ -100,7 +137,7 @@ fun LiveUpdatesAndSkillsSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "AI prompts, persona rules aur voice/terminal skills bina naya APK download kiye JSON URL ya in-app editor se turant update ho jate hain. Jab app ka native UI/Kotlin code update ho (jaise GitHub Release par naya APK), toh app launch par automatic 'Update Available' popup dikhayega.",
+                    text = "AI prompts, persona rules aur voice/terminal skills bina naya APK download kiye GitHub repo ya JSON URL se turant update ho jate hain. Jab GitHub Release par naya APK aaye, launch par update popup dikhega.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -150,12 +187,54 @@ fun LiveUpdatesAndSkillsSection(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Zero-APK Live Config & Release Watcher", style = MaterialTheme.typography.titleSmall)
+                Text("Zero-APK Live Config & GitHub Link", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(
+                    value = githubRepoInput,
+                    onValueChange = { githubRepoInput = it },
+                    label = { Text("GitHub Repo Link (owner/repo ya URL)") },
+                    placeholder = { Text("testing-0144/Jarvis-Bablu") },
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                LiveOtaConfigManager.suggestUrlsForRepo(githubRepoInput)?.let { (m, r) ->
+                                    manifestUrl = m
+                                    releaseUrl = r
+                                    onSyncOta(m, r, autoSync, githubToken)
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Rounded.Link, contentDescription = "Auto-link GitHub repo", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ota_github_repo_input")
+                )
+                OutlinedTextField(
+                    value = githubToken,
+                    onValueChange = { githubToken = it },
+                    label = { Text("GitHub Token (Private Repo / Push ke liye optional)") },
+                    placeholder = { Text("ghp_... / github_pat_...") },
+                    visualTransformation = if (showGhToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(onClick = { showGhToken = !showGhToken }) {
+                            Icon(
+                                imageVector = if (showGhToken) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showGhToken) "Hide GitHub token" else "Show GitHub token"
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ota_github_token_input")
+                )
                 OutlinedTextField(
                     value = manifestUrl,
                     onValueChange = { manifestUrl = it },
-                    label = { Text("Live Config JSON URL (Prompts & Skills)") },
-                    placeholder = { Text("https://raw.githubusercontent.com/.../bablu-live.json") },
+                    label = { Text("Live Config JSON URL (Auto-filled from Repo)") },
+                    placeholder = { Text("https://raw.githubusercontent.com/.../live-config.json") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -192,7 +271,14 @@ fun LiveUpdatesAndSkillsSection(
                 }
 
                 Button(
-                    onClick = { onSyncOta(manifestUrl, releaseUrl, autoSync) },
+                    onClick = {
+                        val effectiveRepoUrls = LiveOtaConfigManager.suggestUrlsForRepo(githubRepoInput)
+                        val mOut = manifestUrl.trim().ifBlank { effectiveRepoUrls?.first.orEmpty() }
+                        val rOut = releaseUrl.trim().ifBlank { effectiveRepoUrls?.second.orEmpty() }
+                        manifestUrl = mOut
+                        releaseUrl = rOut
+                        onSyncOta(mOut, rOut, autoSync, githubToken)
+                    },
                     enabled = !isSyncingOta,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -202,11 +288,27 @@ fun LiveUpdatesAndSkillsSection(
                     if (isSyncingOta) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Syncing Live...")
+                        Text("Connecting & Syncing GitHub...")
                     } else {
                         Icon(Icons.Outlined.CloudSync, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Sync & Check Updates Now")
+                        Text("Link & Sync GitHub Live")
+                    }
+                }
+
+                val pushTarget = githubRepoInput.trim().ifBlank { manifestUrl.trim() }
+                if (LiveOtaConfigManager.parseGitHubRepoRef(pushTarget) != null) {
+                    OutlinedButton(
+                        onClick = { onPushLiveConfigToGitHub(pushTarget, githubToken) },
+                        enabled = !isSyncingOta,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("push_live_config_github_button")
+                    ) {
+                        Icon(Icons.Outlined.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Push live-config.json to GitHub Repo")
                     }
                 }
 
