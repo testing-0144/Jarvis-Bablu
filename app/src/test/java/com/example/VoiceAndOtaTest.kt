@@ -1,0 +1,259 @@
+package com.example
+
+import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Base64
+import com.example.brain.PromptBuilder
+import com.example.data.BabluRepository
+import com.example.data.local.AssistantPreferences
+import com.example.data.local.StoredKeysSnapshot
+import com.example.model.VoicePersona
+import com.example.ota.DynamicOtaSkill
+import com.example.ota.LiveOtaConfigManager
+import com.example.ota.LiveOtaState
+import com.example.voice.TtsManager
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
+import java.net.InetSocketAddress
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class VoiceAndOtaTest {
+
+    private fun enableNetworkCapabilities(context: Context) {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = cm.activeNetwork
+        if (network != null) {
+            val caps = ShadowNetworkCapabilities.newInstance()
+            Shadows.shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            Shadows.shadowOf(cm).setNetworkCapabilities(network, caps)
+        }
+    }
+
+    @Test
+    fun `liveOta syncs remote manifest and github release into update popup banner`() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val ota = LiveOtaConfigManager(context)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+
+        server.createContext("/bablu-live.json") { exchange ->
+            val manifest = JSONObject().apply {
+                put("config_version", 7)
+                put("prompt_addendum", "Respond with warm Hinglish precision.")
+                put(
+                    "skills",
+                    JSONArray().put(
+                        JSONObject().apply {
+                            put("id", "live_cricket")
+                            put("title", "Live Cricket Trivia")
+                            put("trigger_phrase", "cricket quiz")
+                            put("prompt_template", "Ask 1 cricket quiz question.")
+                            put("terminal_command", "")
+                        }
+                    )
+                )
+                put(
+                    "app_update",
+                    JSONObject().apply {
+                        put("latest_version_code", BuildConfig.VERSION_CODE + 1)
+                        put("latest_version_name", "2.0.0")
+                        put("download_url", "https://example.com/bablu-2.0.0.apk")
+                        put("notes", "Realistic voice & zero-APK sync")
+                    }
+                )
+            }.toString()
+            val bytes = manifest.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+
+        server.createContext("/github-latest.json") { exchange ->
+            val gh = JSONObject().apply {
+                put("tag_name", "v9.9.9")
+                put("html_url", "https://github.com/owner/bablu/releases/tag/v9.9.9")
+                put("body", "Major AI Studio release")
+                put(
+                    "assets",
+                    JSONArray().put(
+                        JSONObject().put("browser_download_url", "https://github.com/owner/bablu/releases/download/v9.9.9/bablu.apk")
+                    )
+                )
+            }.toString()
+            val bytes = gh.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val res = ota.syncNow(
+                manifestUrlOverride = "$base/bablu-live.json",
+                releaseUrlOverride = "$base/github-latest.json"
+            )
+            assertTrue(res.isSuccess)
+            val snap = ota.getSnapshot()
+            assertEquals(7, snap.configVersion)
+            assertEquals("Respond with warm Hinglish precision.", snap.livePromptAddendum)
+            assertTrue(snap.dynamicSkills.any { it.id == "live_cricket" && it.isRemote })
+            assertNotNull(snap.availableUpdate)
+            assertTrue(snap.availableUpdate!!.isUpdateAvailable)
+            assertEquals("v9.9.9", snap.availableUpdate!!.latestVersionName)
+            assertTrue(snap.availableUpdate!!.downloadUrl.endsWith("bablu.apk"))
+
+            val matched = ota.matchTriggerSkill("Bablu cricket quiz chalao", snap.dynamicSkills)
+            assertEquals("live_cricket", matched?.id)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `promptBuilder injects live ota prompt addendum and active skills`() {
+        val otaState = LiveOtaState(
+            configVersion = 4,
+            livePromptAddendum = "Always greet Boss politely before tool calls.",
+            dynamicSkills = listOf(
+                DynamicOtaSkill(
+                    id = "study_timer",
+                    title = "Pomodoro Coach",
+                    triggerPhrase = "study start",
+                    promptTemplate = "Guide user for a 25 minute deep focus sprint."
+                )
+            )
+        )
+        val prompt = PromptBuilder.buildOnlineSystemPrompt(
+            prefs = AssistantPreferences(),
+            inputType = "voice",
+            isOnline = true,
+            tokensUsedThisMonth = 100L,
+            activeRules = emptyList(),
+            liveOtaState = otaState
+        )
+        assertTrue(prompt.contains("LIVE OTA UPDATES (Config v4)"))
+        assertTrue(prompt.contains("Always greet Boss politely before tool calls."))
+        assertTrue(prompt.contains("Pomodoro Coach"))
+    }
+
+    @Test
+    fun `ttsManager streams realistic audio across Gemini OpenAI and ElevenLabs`() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        enableNetworkCapabilities(context)
+        val repo = BabluRepository(context)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+
+        val pcmSample = ByteArray(128) { 42 }
+        val pcmBase64 = Base64.encodeToString(pcmSample, Base64.NO_WRAP)
+        var hitGemini = false
+        var hitOpenAi = false
+        var hitEleven = false
+
+        server.createContext("/v1beta/models/") { exchange ->
+            hitGemini = true
+            val body = JSONObject().put(
+                "candidates",
+                JSONArray().put(
+                    JSONObject().put(
+                        "content",
+                        JSONObject().put(
+                            "parts",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "inlineData",
+                                    JSONObject()
+                                        .put("mimeType", "audio/L16;rate=24000")
+                                        .put("data", pcmBase64)
+                                )
+                            )
+                        )
+                    )
+                )
+            ).toString()
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+
+        server.createContext("/v1/audio/speech") { exchange ->
+            hitOpenAi = true
+            exchange.responseHeaders.add("Content-Type", "application/octet-stream")
+            exchange.sendResponseHeaders(200, pcmSample.size.toLong())
+            exchange.responseBody.use { it.write(pcmSample) }
+        }
+
+        server.createContext("/v1/text-to-speech/") { exchange ->
+            hitEleven = true
+            exchange.responseHeaders.add("Content-Type", "application/octet-stream")
+            exchange.sendResponseHeaders(200, pcmSample.size.toLong())
+            exchange.responseBody.use { it.write(pcmSample) }
+        }
+
+        server.start()
+        val tts = TtsManager(
+            context = context,
+            repository = repo,
+            geminiBaseUrl = "http://127.0.0.1:${server.address.port}",
+            openAiBaseUrl = "http://127.0.0.1:${server.address.port}/v1",
+            elevenLabsBaseUrl = "http://127.0.0.1:${server.address.port}/v1"
+        )
+
+        try {
+            // 1. Gemini key only -> uses Gemini Neural Voice automatically
+            assertTrue(
+                tts.tryAutoRealisticOrder(
+                    text = "Namaste Boss, neural voice ready hai.",
+                    persona = VoicePersona.AOEDE,
+                    rate = 1.0f,
+                    keys = StoredKeysSnapshot(geminiKey = "AIzaTestGemini")
+                )
+            )
+            assertTrue(hitGemini)
+            assertTrue(tts.activeVoiceBackend.value.contains("Gemini Neural"))
+
+            // 2. OpenAI key -> streams PCM from OpenAI gpt-4o-mini-tts
+            assertTrue(
+                tts.tryAutoRealisticOrder(
+                    text = "Realtime OpenAI voice check.",
+                    persona = VoicePersona.FENRIR,
+                    rate = 1.0f,
+                    keys = StoredKeysSnapshot(openAiKey = "sk-test-openai")
+                )
+            )
+            assertTrue(hitOpenAi)
+            assertTrue(tts.activeVoiceBackend.value.contains("OpenAI Realtime PCM"))
+
+            // 3. ElevenLabs key -> prefers ElevenLabs Flash v2.5 lowest latency PCM
+            assertTrue(
+                tts.tryAutoRealisticOrder(
+                    text = "ElevenLabs flash voice streaming.",
+                    persona = VoicePersona.PUCK,
+                    rate = 1.0f,
+                    keys = StoredKeysSnapshot(elevenLabsKey = "xi-test-eleven", geminiKey = "AIzaTestGemini")
+                )
+            )
+            assertTrue(hitEleven)
+            assertTrue(tts.activeVoiceBackend.value.contains("ElevenLabs Flash v2.5"))
+        } finally {
+            tts.shutdown()
+            server.stop(0)
+            repo.database.close()
+        }
+    }
+}

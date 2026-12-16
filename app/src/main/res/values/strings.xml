@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Bablu</string>
+    <string name="app_name_noor">Noor</string>
+    <string name="app_name_sathi">Sathi</string>
+    <string name="tagline">Bolo. Ho jayega.</string>
+    <string name="mic_service_channel_name">Voice Assistant Service</string>
+    <string name="mic_service_channel_desc">Keeps voice activation and barge-in ready</string>
+    <string name="mic_service_notification_title">%1$s is listening</string>
+    <string name="mic_service_notification_text">Tap to open or use Kill Switch to pause</string>
+    <string name="whatsapp_accessibility_desc">Optional Phase 3 helper to tap WhatsApp Send only after you confirm a message card</string>
+</resources>

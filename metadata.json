@@ -1,0 +1,8 @@
+{
+  "name": "Bablu",
+  "description": "Voice-first personal AI assistant with customizable name, multi-provider BYOK routing, offline phone commands, token budgeting, and owner-gated Developer Terminal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
