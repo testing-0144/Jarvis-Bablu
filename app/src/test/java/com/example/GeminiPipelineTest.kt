@@ -103,7 +103,7 @@ class GeminiPipelineTest {
         repository.nameStore.setProviders(
             active = ProviderType.CUSTOM,
             fallback = ProviderType.GEMINI,
-            geminiModel = "gemini-2.5-flash",
+            geminiModel = "gemini-3.8-flash",
             openAiModel = ProviderType.OPENAI.defaultModel,
             claudeModel = ProviderType.CLAUDE.defaultModel,
             customModel = ProviderType.CUSTOM.defaultModel
@@ -129,7 +129,7 @@ class GeminiPipelineTest {
         assertEquals(120, result.inputTokens)
         assertEquals(35, result.outputTokens)
 
-        assertTrue(capturedPath.contains("/v1beta/models/gemini-2.5-flash:generateContent"))
+        assertTrue(capturedPath.contains("/v1beta/models/gemini-3.8-flash:generateContent"))
         assertTrue(capturedQuery.contains("key="))
         val reqJson = JSONObject(capturedBody)
         assertEquals(2048, reqJson.getJSONObject("generationConfig").getInt("maxOutputTokens"))
@@ -157,7 +157,7 @@ class GeminiPipelineTest {
         repository.nameStore.setProviders(
             active = ProviderType.GEMINI,
             fallback = ProviderType.OPENAI,
-            geminiModel = "gemini-2.5-flash",
+            geminiModel = "gemini-3.8-flash",
             openAiModel = ProviderType.OPENAI.defaultModel,
             claudeModel = ProviderType.CLAUDE.defaultModel,
             customModel = ProviderType.CUSTOM.defaultModel
@@ -213,7 +213,7 @@ class GeminiPipelineTest {
         repository.nameStore.setProviders(
             active = ProviderType.GEMINI,
             fallback = ProviderType.OPENAI,
-            geminiModel = "gemini-2.5-flash",
+            geminiModel = "gemini-3.8-flash",
             openAiModel = ProviderType.OPENAI.defaultModel,
             claudeModel = ProviderType.CLAUDE.defaultModel,
             customModel = ProviderType.CUSTOM.defaultModel

@@ -542,11 +542,11 @@ fun ModelsAndKeysSection(
 
                 Text("Quick Model Presets", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AssistChip(onClick = { geminiModel = "gemini-2.5-flash" }, label = { Text("Gemini 2.5 Flash") })
-                    AssistChip(onClick = { geminiModel = "gemini-2.0-flash" }, label = { Text("Gemini 2.0 Flash") })
+                    AssistChip(onClick = { geminiModel = "gemini-3.8-flash" }, label = { Text("Gemini 3.8 Flash") })
+                    AssistChip(onClick = { geminiModel = "gemini-2.5-pro" }, label = { Text("Gemini 2.5 Pro") })
                     AssistChip(onClick = { openAiModel = "gpt-4o-mini" }, label = { Text("GPT-4o mini") })
                     AssistChip(onClick = { openAiModel = "gpt-4o" }, label = { Text("GPT-4o") })
-                    AssistChip(onClick = { claudeModel = "claude-3-5-haiku-latest" }, label = { Text("Claude 3.5 Haiku") })
+                    AssistChip(onClick = { claudeModel = "claude-haiku-5-5" }, label = { Text("Claude Haiku 5.5") })
                     AssistChip(onClick = { customModel = "llama-3.3-70b-versatile" }, label = { Text("Groq Llama 3.3") })
                 }
 
@@ -675,6 +675,7 @@ fun VoiceAndLanguageSection(
     prefs: AssistantPreferences,
     hindiPackStatus: String,
     activeVoiceBackend: String,
+    lastVoiceError: String? = null,
     onSelectLanguage: (LanguagePref) -> Unit,
     onSaveTts: (TtsEngine, Float, VoicePersona, Boolean) -> Unit,
     onSetOfflineSttPreferred: (Boolean) -> Unit,
@@ -707,7 +708,7 @@ fun VoiceAndLanguageSection(
                     Text(
                         text = activeVoiceBackend,
                         style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (!lastVoiceError.isNullOrBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.testTag("active_voice_backend_label")
                     )
                     Text(
@@ -715,6 +716,14 @@ fun VoiceAndLanguageSection(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (!lastVoiceError.isNullOrBlank()) {
+                        Text(
+                            text = "Cloud Voice Warning: $lastVoiceError",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("voice_error_banner")
+                        )
+                    }
                 }
             }
 

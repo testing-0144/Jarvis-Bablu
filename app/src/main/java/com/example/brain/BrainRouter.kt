@@ -398,7 +398,7 @@ class BrainRouter(
         onPartialText: ((String) -> Unit)? = null
     ): ProviderOutcome {
         val cleanModel = model.trim().removePrefix("models/").ifBlank { ProviderType.GEMINI.defaultModel }
-        val modelsToTry = listOf(cleanModel, "gemini-2.5-flash", "gemini-2.0-flash").distinct()
+        val modelsToTry = listOf(cleanModel, "gemini-3.8-flash").distinct()
         var lastFailure: ProviderOutcome.Failure = ProviderOutcome.Failure("Gemini request failed")
 
         for (candidateModel in modelsToTry) {

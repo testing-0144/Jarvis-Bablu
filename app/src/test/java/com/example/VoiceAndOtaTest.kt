@@ -161,11 +161,31 @@ class VoiceAndOtaTest {
         val pcmSample = ByteArray(128) { 42 }
         val pcmBase64 = Base64.encodeToString(pcmSample, Base64.NO_WRAP)
         var hitGemini = false
+        var geminiTtsPath = ""
+        var geminiTtsTextPayload = ""
+        var returnGemini404 = false
         var hitOpenAi = false
         var hitEleven = false
 
         server.createContext("/v1beta/models/") { exchange ->
             hitGemini = true
+            geminiTtsPath = exchange.requestURI.path
+            val reqBody = exchange.requestBody.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            geminiTtsTextPayload = JSONObject(reqBody)
+                .optJSONArray("contents")
+                ?.optJSONObject(0)
+                ?.optJSONArray("parts")
+                ?.optJSONObject(0)
+                ?.optString("text", "")
+                .orEmpty()
+            if (returnGemini404) {
+                val err = JSONObject().put("error", JSONObject().put("code", 404).put("message", "TTS model retired")).toString()
+                val bytes = err.toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(404, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+                return@createContext
+            }
             val body = JSONObject().put(
                 "candidates",
                 JSONArray().put(
@@ -215,7 +235,7 @@ class VoiceAndOtaTest {
         )
 
         try {
-            // 1. Gemini key only -> uses Gemini Neural Voice automatically
+            // 1. Gemini key only -> uses Gemini Neural 3.8 Voice automatically with raw text
             assertTrue(
                 tts.tryAutoRealisticOrder(
                     text = "Namaste Boss, neural voice ready hai.",
@@ -225,7 +245,23 @@ class VoiceAndOtaTest {
                 )
             )
             assertTrue(hitGemini)
+            assertTrue(geminiTtsPath.contains("/v1beta/models/gemini-3.8-flash-tts:generateContent"))
+            assertEquals("Namaste Boss, neural voice ready hai.", geminiTtsTextPayload)
             assertTrue(tts.activeVoiceBackend.value.contains("Gemini Neural"))
+            assertEquals(null, tts.lastVoiceError.value)
+
+            // 1b. Gemini HTTP 404 error surfaces transparently in lastVoiceError
+            returnGemini404 = true
+            val okAfterErr = tts.tryAutoRealisticOrder(
+                text = "Test fallback error visibility",
+                persona = VoicePersona.KORE,
+                rate = 1.0f,
+                keys = StoredKeysSnapshot(geminiKey = "AIzaTestGemini")
+            )
+            assertEquals(false, okAfterErr)
+            assertNotNull(tts.lastVoiceError.value)
+            assertTrue(tts.lastVoiceError.value!!.contains("404"))
+            returnGemini404 = false
 
             // 2. OpenAI key -> streams PCM from OpenAI gpt-4o-mini-tts
             assertTrue(

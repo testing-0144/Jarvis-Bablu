@@ -64,9 +64,9 @@ class UniversalApiKeyTest {
         val groqNormalized = ApiKeyClassifier.normalizeForSave(
             active = ProviderType.GEMINI,
             fallback = ProviderType.OPENAI,
-            geminiModel = "gemini-2.5-flash",
+            geminiModel = "gemini-3.8-flash",
             openAiModel = "gpt-4o-mini",
-            claudeModel = "claude-3-5-haiku-latest",
+            claudeModel = "claude-haiku-5-5",
             customModel = "local-model",
             rawKeys = StoredKeysSnapshot(openAiKey = "Bearer gsk_my_groq_secret")
         )
@@ -80,9 +80,9 @@ class UniversalApiKeyTest {
         val gemNormalized = ApiKeyClassifier.normalizeForSave(
             active = ProviderType.CUSTOM,
             fallback = ProviderType.OPENAI,
-            geminiModel = "gemini-2.5-flash",
+            geminiModel = "gemini-3.8-flash",
             openAiModel = "gpt-4o-mini",
-            claudeModel = "claude-3-5-haiku-latest",
+            claudeModel = "claude-haiku-5-5",
             customModel = "local-model",
             rawKeys = StoredKeysSnapshot(customApiKey = "AIzaSyExampleKeyXYZ")
         )
@@ -126,9 +126,9 @@ class UniversalApiKeyTest {
             repo.nameStore.setProviders(
                 active = ProviderType.GEMINI,
                 fallback = ProviderType.CUSTOM,
-                geminiModel = "gemini-2.5-flash",
+                geminiModel = "gemini-3.8-flash",
                 openAiModel = "gpt-4o-mini",
-                claudeModel = "claude-3-5-haiku-latest",
+                claudeModel = "claude-haiku-5-5",
                 customModel = "local-model"
             )
             repo.keyVault.saveAllKeys(StoredKeysSnapshot(customApiKey = "sk-proj-hello-test-key"))
@@ -148,7 +148,7 @@ class UniversalApiKeyTest {
     }
 
     @Test
-    fun `gemini 404 model error falls back cleanly to gemini-2_5-flash and succeeds`() = runBlocking {
+    fun `gemini 404 model error falls back cleanly to gemini-3_8-flash and migrates legacy saved models`() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         enableNetworkCapabilities(context)
         val repo = BabluRepository(context)
@@ -181,12 +181,25 @@ class UniversalApiKeyTest {
         server.start()
 
         try {
+            // Verify retired models passed into setProviders are automatically migrated!
+            repo.nameStore.setProviders(
+                active = ProviderType.GEMINI,
+                fallback = ProviderType.OPENAI,
+                geminiModel = "gemini-2.5-flash",
+                openAiModel = "gpt-4o-mini",
+                claudeModel = "claude-3-5-haiku-latest",
+                customModel = "local-model"
+            )
+            val migratedSnap = repo.nameStore.getSnapshot()
+            assertEquals("gemini-3.8-flash", migratedSnap.geminiModel)
+            assertEquals("claude-haiku-5-5", migratedSnap.claudeModel)
+
             repo.nameStore.setProviders(
                 active = ProviderType.GEMINI,
                 fallback = ProviderType.OPENAI,
                 geminiModel = "gemini-99-unknown",
                 openAiModel = "gpt-4o-mini",
-                claudeModel = "claude-3-5-haiku-latest",
+                claudeModel = "claude-haiku-5-5",
                 customModel = "local-model"
             )
             repo.keyVault.saveAllKeys(StoredKeysSnapshot(geminiKey = "AIzaSyFallbackCheck99"))
@@ -196,9 +209,10 @@ class UniversalApiKeyTest {
             assertTrue(probe.isSuccess)
             val telemetry = probe.getOrThrow()
             assertEquals("Gemini", telemetry.providerLabel)
-            assertEquals("gemini-2.5-flash", telemetry.modelName)
+            assertEquals("gemini-3.8-flash", telemetry.modelName)
             assertTrue(hitModels.any { it.contains("gemini-99-unknown") })
-            assertTrue(hitModels.any { it.contains("gemini-2.5-flash") })
+            assertTrue(hitModels.any { it.contains("gemini-3.8-flash") })
+            assertFalse(hitModels.any { it.contains("gemini-2.0-flash") })
         } finally {
             server.stop(0)
             repo.database.close()

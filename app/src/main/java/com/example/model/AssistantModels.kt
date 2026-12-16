@@ -27,9 +27,9 @@ enum class ProviderType(
     val defaultModel: String,
     val costPer1kUsd: Double
 ) {
-    GEMINI("gemini", "Gemini", "gemini-2.5-flash", 0.00035),
+    GEMINI("gemini", "Gemini", "gemini-3.8-flash", 0.00035),
     OPENAI("openai", "OpenAI", "gpt-4o-mini", 0.0006),
-    CLAUDE("claude", "Claude", "claude-3-5-haiku-latest", 0.0010),
+    CLAUDE("claude", "Claude", "claude-haiku-5-5", 0.0010),
     CUSTOM("custom", "Custom / Home Server", "local-model", 0.0)
 }
 

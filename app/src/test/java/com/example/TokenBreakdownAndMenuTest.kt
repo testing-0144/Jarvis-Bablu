@@ -45,7 +45,7 @@ class TokenBreakdownAndMenuTest {
 
     @Test
     fun `estimateCostUsd computes exact model-aware pricing across providers`() {
-        val geminiFlash = ApiKeyClassifier.estimateCostUsd("Gemini", "gemini-2.5-flash", 1000, 1000)
+        val geminiFlash = ApiKeyClassifier.estimateCostUsd("Gemini", "gemini-3.8-flash", 1000, 1000)
         val gpt4o = ApiKeyClassifier.estimateCostUsd("OpenAI", "gpt-4o", 1000, 1000)
         val claudeSonnet = ApiKeyClassifier.estimateCostUsd("Claude", "claude-sonnet-4", 1000, 1000)
         val groqCost = ApiKeyClassifier.estimateCostUsd("Groq", "llama-3.3-70b-versatile", 1000, 1000)
@@ -118,9 +118,9 @@ class TokenBreakdownAndMenuTest {
             repo.nameStore.setProviders(
                 active = ProviderType.OPENAI,
                 fallback = ProviderType.GEMINI,
-                geminiModel = "gemini-2.5-flash",
+                geminiModel = "gemini-3.8-flash",
                 openAiModel = "gpt-4o-mini",
-                claudeModel = "claude-3-5-haiku-latest",
+                claudeModel = "claude-haiku-5-5",
                 customModel = "local-model"
             )
             repo.keyVault.saveAllKeys(StoredKeysSnapshot(openAiKey = "sk-proj-stream-usage-check"))
@@ -178,7 +178,7 @@ class TokenBreakdownAndMenuTest {
                     role = "assistant",
                     content = "Hello Boss",
                     providerUsed = "Gemini",
-                    modelUsed = "gemini-2.5-flash",
+                    modelUsed = "gemini-3.8-flash",
                     tokensUsed = 42
                 )
             )
@@ -192,7 +192,7 @@ class TokenBreakdownAndMenuTest {
             val msgs = repo.observeMessages().first()
             assertEquals(1, msgs.size)
             assertEquals(id1, msgs[0].id)
-            assertEquals("gemini-2.5-flash", msgs[0].modelUsed)
+            assertEquals("gemini-3.8-flash", msgs[0].modelUsed)
             assertEquals(42, msgs[0].tokensUsed)
 
             repo.upsertRule(

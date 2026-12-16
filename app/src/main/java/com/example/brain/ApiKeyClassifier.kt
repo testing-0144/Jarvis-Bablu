@@ -32,11 +32,11 @@ data class NormalizedProviderConfig(
 object ApiKeyClassifier {
 
     val presets: List<ProviderPreset> = listOf(
-        ProviderPreset("gemini", "Gemini", ProviderType.GEMINI, "", "gemini-2.5-flash"),
+        ProviderPreset("gemini", "Gemini", ProviderType.GEMINI, "", "gemini-3.8-flash"),
         ProviderPreset("openai", "OpenAI", ProviderType.OPENAI, "https://api.openai.com/v1", "gpt-4o-mini"),
         ProviderPreset("groq", "Groq", ProviderType.CUSTOM, "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
         ProviderPreset("openrouter", "OpenRouter", ProviderType.CUSTOM, "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
-        ProviderPreset("claude", "Claude", ProviderType.CLAUDE, "", "claude-3-5-haiku-latest"),
+        ProviderPreset("claude", "Claude", ProviderType.CLAUDE, "", "claude-haiku-5-5"),
         ProviderPreset("deepseek", "DeepSeek", ProviderType.CUSTOM, "https://api.deepseek.com/v1", "deepseek-chat"),
         ProviderPreset("xai", "xAI Grok", ProviderType.CUSTOM, "https://api.x.ai/v1", "grok-2-latest"),
         ProviderPreset("mistral", "Mistral", ProviderType.CUSTOM, "https://api.mistral.ai/v1", "mistral-small-latest"),
@@ -110,13 +110,13 @@ object ApiKeyClassifier {
                 providerType = ProviderType.GEMINI,
                 serviceName = "Google Gemini",
                 defaultBaseUrl = "",
-                defaultModel = "gemini-2.5-flash"
+                defaultModel = "gemini-3.8-flash"
             )
             k.startsWith("sk-ant-") -> DetectedProviderSpec(
                 providerType = ProviderType.CLAUDE,
                 serviceName = "Anthropic Claude",
                 defaultBaseUrl = "",
-                defaultModel = "claude-3-5-haiku-latest"
+                defaultModel = "claude-haiku-5-5"
             )
             k.startsWith("gsk_") -> DetectedProviderSpec(
                 providerType = ProviderType.CUSTOM,
@@ -205,7 +205,7 @@ object ApiKeyClassifier {
             u.contains("api.cerebras.ai") -> "llama3.1-8b"
             u.contains("integrate.api.nvidia.com") -> "meta/llama-3.1-8b-instruct"
             u.contains("api.openai.com") -> "gpt-4o-mini"
-            u.contains("generativelanguage.googleapis.com") -> "gemini-2.5-flash"
+            u.contains("generativelanguage.googleapis.com") -> "gemini-3.8-flash"
             else -> "local-model"
         }
     }
@@ -224,7 +224,7 @@ object ApiKeyClassifier {
         val (inPer1k, outPer1k) = when {
             p.contains("custom") || m.contains("local") || p.contains("offline") -> 0.0 to 0.0
             m.contains("gemini-2.5-pro") || m.contains("gemini-1.5-pro") -> 0.00125 to 0.00500
-            m.contains("gemini-2.0-flash-lite") -> 0.000075 to 0.00030
+            m.contains("flash-lite") -> 0.000075 to 0.00030
             p.contains("gemini") || m.contains("gemini") -> 0.00015 to 0.00060
             m.contains("gpt-4o-mini") -> 0.00015 to 0.00060
             m.contains("gpt-4o") || m.contains("gpt-4.1") -> 0.00250 to 0.01000

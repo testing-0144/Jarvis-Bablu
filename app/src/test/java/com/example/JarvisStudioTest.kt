@@ -164,7 +164,7 @@ class JarvisStudioTest {
             repo.nameStore.setProviders(
                 active = ProviderType.GEMINI,
                 fallback = ProviderType.OPENAI,
-                geminiModel = "gemini-2.5-flash",
+                geminiModel = "gemini-3.8-flash",
                 openAiModel = ProviderType.OPENAI.defaultModel,
                 claudeModel = ProviderType.CLAUDE.defaultModel,
                 customModel = ProviderType.CUSTOM.defaultModel
@@ -188,7 +188,7 @@ class JarvisStudioTest {
             runner.runSandboxedCommand("jarvis apitest")
             delay(500)
             val probeOutput = runner.outputLines.value.joinToString("\n") { it.text }
-            assertTrue("Expected PASS in output:\n$probeOutput", probeOutput.contains("[PASS] Gemini (gemini-2.5-flash) LIVE"))
+            assertTrue("Expected PASS in output:\n$probeOutput", probeOutput.contains("[PASS] Gemini (gemini-3.8-flash) LIVE"))
             assertTrue(probeOutput.contains("Tokens : 15 in / 7 out"))
             assertTrue(probeOutput.contains("LIVE OK"))
 

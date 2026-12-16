@@ -74,6 +74,12 @@ class TtsManager(
     private val _activeVoiceBackend = MutableStateFlow("Auto Realtime Neural Voice")
     val activeVoiceBackend: StateFlow<String> = _activeVoiceBackend.asStateFlow()
 
+    private val _lastVoiceError = MutableStateFlow<String?>(null)
+    val lastVoiceError: StateFlow<String?> = _lastVoiceError.asStateFlow()
+
+    @Volatile
+    private var lastCloudFailureReason: String? = null
+
     private data class QueuedUtterance(
         val text: String,
         val overrideSilentCheck: Boolean
@@ -169,21 +175,51 @@ class TtsManager(
         val online = isOnline()
 
         _isSpeaking.value = true
+        lastCloudFailureReason = null
         val playedCloud = if (online) {
             when (engine) {
                 TtsEngine.AUTO_REALISTIC -> tryAutoRealisticOrder(clean, persona, prefs.ttsRate, keys)
-                TtsEngine.GEMINI_NEURAL -> if (keys.geminiKey.isNotBlank()) playGeminiNeuralTts(clean, keys.geminiKey, persona) else false
-                TtsEngine.OPENAI -> if (keys.openAiKey.isNotBlank()) playOpenAiPcmStream(clean, keys.openAiKey, persona, prefs.ttsRate) else false
-                TtsEngine.ELEVENLABS -> if (keys.elevenLabsKey.isNotBlank()) playElevenLabsPcmStream(clean, keys.elevenLabsKey, persona) else false
-                TtsEngine.GOOGLE_CLOUD -> if (keys.googleCloudTtsKey.isNotBlank()) playGoogleCloudTts(clean, keys.googleCloudTtsKey) else false
+                TtsEngine.GEMINI_NEURAL -> if (keys.geminiKey.isNotBlank()) {
+                    playGeminiNeuralTts(clean, keys.geminiKey, persona)
+                } else {
+                    lastCloudFailureReason = "Gemini API key missing"
+                    false
+                }
+                TtsEngine.OPENAI -> if (keys.openAiKey.isNotBlank()) {
+                    playOpenAiPcmStream(clean, keys.openAiKey, persona, prefs.ttsRate)
+                } else {
+                    lastCloudFailureReason = "OpenAI API key missing"
+                    false
+                }
+                TtsEngine.ELEVENLABS -> if (keys.elevenLabsKey.isNotBlank()) {
+                    playElevenLabsPcmStream(clean, keys.elevenLabsKey, persona)
+                } else {
+                    lastCloudFailureReason = "ElevenLabs API key missing"
+                    false
+                }
+                TtsEngine.GOOGLE_CLOUD -> if (keys.googleCloudTtsKey.isNotBlank()) {
+                    playGoogleCloudTts(clean, keys.googleCloudTtsKey)
+                } else {
+                    lastCloudFailureReason = "Google Cloud TTS key missing"
+                    false
+                }
                 TtsEngine.SYSTEM -> false
             }
         } else {
+            if (engine != TtsEngine.SYSTEM) {
+                lastCloudFailureReason = "Offline — using local TTS"
+            }
             false
         }
 
         if (!playedCloud && !stopRequested.get()) {
-            _activeVoiceBackend.value = "Android HD System Voice (${persona.label})"
+            val failNote = lastCloudFailureReason
+            _lastVoiceError.value = failNote
+            _activeVoiceBackend.value = if (!failNote.isNullOrBlank() && engine != TtsEngine.SYSTEM) {
+                "System Fallback ($failNote)"
+            } else {
+                "Android HD System Voice (${persona.label})"
+            }
             speakWithSystemTtsSuspending(clean, prefs.languagePref, prefs.ttsRate, persona)
         }
 
@@ -198,6 +234,7 @@ class TtsManager(
         rate: Float,
         keys: com.example.data.local.StoredKeysSnapshot
     ): Boolean {
+        lastCloudFailureReason = null
         if (keys.elevenLabsKey.isNotBlank() && playElevenLabsPcmStream(text, keys.elevenLabsKey, persona)) {
             return true
         }
@@ -271,6 +308,21 @@ class TtsManager(
         done.await()
     }
 
+    private fun recordCloudVoiceFailure(reason: String) {
+        lastCloudFailureReason = reason
+        _lastVoiceError.value = reason
+    }
+
+    private fun extractShortHttpError(rawBody: String?): String {
+        val trimmed = rawBody?.trim().orEmpty()
+        if (trimmed.isBlank()) return ""
+        return runCatching {
+            val json = JSONObject(trimmed)
+            json.optJSONObject("error")?.optString("message").orEmpty()
+                .ifBlank { json.optString("message", "") }
+        }.getOrDefault("").ifBlank { trimmed.take(90) }.take(90)
+    }
+
     internal suspend fun playGeminiNeuralTts(
         text: String,
         apiKey: String,
@@ -279,7 +331,7 @@ class TtsManager(
         runCatching {
             val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
             val base = geminiBaseUrl.trimEnd('/')
-            val url = "$base/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=$encodedKey"
+            val url = "$base/v1beta/models/gemini-3.8-flash-tts:generateContent?key=$encodedKey"
             val bodyJson = JSONObject().apply {
                 put(
                     "contents",
@@ -287,10 +339,7 @@ class TtsManager(
                         JSONObject().put(
                             "parts",
                             JSONArray().put(
-                                JSONObject().put(
-                                    "text",
-                                    "Speak naturally and warmly in Hinglish/Hindi with crisp human tone: $text"
-                                )
+                                JSONObject().put("text", text)
                             )
                         )
                     )
@@ -319,13 +368,23 @@ class TtsManager(
                 .build()
 
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext false
                 val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val detail = extractShortHttpError(raw)
+                    recordCloudVoiceFailure(
+                        if (detail.isNotBlank()) "Gemini TTS HTTP ${resp.code}: $detail" else "Gemini TTS HTTP ${resp.code}"
+                    )
+                    return@withContext false
+                }
                 val json = JSONObject(raw)
                 val parts = json.optJSONArray("candidates")
                     ?.optJSONObject(0)
                     ?.optJSONObject("content")
-                    ?.optJSONArray("parts") ?: return@withContext false
+                    ?.optJSONArray("parts")
+                if (parts == null) {
+                    recordCloudVoiceFailure("Gemini TTS returned empty audio candidates")
+                    return@withContext false
+                }
 
                 var b64 = ""
                 var mimeType = ""
@@ -338,11 +397,19 @@ class TtsManager(
                         break
                     }
                 }
-                if (b64.isBlank()) return@withContext false
+                if (b64.isBlank()) {
+                    recordCloudVoiceFailure("Gemini TTS returned no inline audio data")
+                    return@withContext false
+                }
                 val audioBytes = Base64.decode(b64, Base64.DEFAULT)
-                if (audioBytes.isEmpty()) return@withContext false
+                if (audioBytes.isEmpty()) {
+                    recordCloudVoiceFailure("Gemini TTS audio buffer was empty")
+                    return@withContext false
+                }
 
-                _activeVoiceBackend.value = "Gemini Neural (${persona.geminiVoice})"
+                lastCloudFailureReason = null
+                _lastVoiceError.value = null
+                _activeVoiceBackend.value = "Gemini Neural 3.8 (${persona.geminiVoice})"
                 val sampleRate = Regex("rate=(\\d+)").find(mimeType)?.groupValues?.get(1)?.toIntOrNull() ?: 24000
                 if (mimeType.contains("wav", ignoreCase = true) || mimeType.contains("mp3", ignoreCase = true) || mimeType.contains("mpeg", ignoreCase = true)) {
                     val ext = if (mimeType.contains("wav", ignoreCase = true)) "wav" else "mp3"
@@ -351,7 +418,10 @@ class TtsManager(
                     playPcmStreamBlocking(audioBytes.inputStream(), sampleRate)
                 }
             }
-        }.getOrDefault(false)
+        }.getOrElse { err ->
+            recordCloudVoiceFailure("Gemini TTS error: ${err.localizedMessage ?: err.javaClass.simpleName}")
+            false
+        }
     }
 
     internal suspend fun playOpenAiPcmStream(
@@ -379,12 +449,27 @@ class TtsManager(
                 .build()
 
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext false
-                val stream = resp.body?.byteStream() ?: return@withContext false
+                if (!resp.isSuccessful) {
+                    val detail = extractShortHttpError(resp.body?.string())
+                    recordCloudVoiceFailure(
+                        if (detail.isNotBlank()) "OpenAI TTS HTTP ${resp.code}: $detail" else "OpenAI TTS HTTP ${resp.code}"
+                    )
+                    return@withContext false
+                }
+                val stream = resp.body?.byteStream()
+                if (stream == null) {
+                    recordCloudVoiceFailure("OpenAI TTS empty audio stream")
+                    return@withContext false
+                }
+                lastCloudFailureReason = null
+                _lastVoiceError.value = null
                 _activeVoiceBackend.value = "OpenAI Realtime PCM (${persona.openAiVoice})"
                 playPcmStreamBlocking(stream, 24000)
             }
-        }.getOrDefault(false)
+        }.getOrElse { err ->
+            recordCloudVoiceFailure("OpenAI TTS error: ${err.localizedMessage ?: err.javaClass.simpleName}")
+            false
+        }
     }
 
     internal suspend fun playElevenLabsPcmStream(
@@ -407,12 +492,27 @@ class TtsManager(
                 .build()
 
             http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext false
-                val stream = resp.body?.byteStream() ?: return@withContext false
+                if (!resp.isSuccessful) {
+                    val detail = extractShortHttpError(resp.body?.string())
+                    recordCloudVoiceFailure(
+                        if (detail.isNotBlank()) "ElevenLabs TTS HTTP ${resp.code}: $detail" else "ElevenLabs TTS HTTP ${resp.code}"
+                    )
+                    return@withContext false
+                }
+                val stream = resp.body?.byteStream()
+                if (stream == null) {
+                    recordCloudVoiceFailure("ElevenLabs TTS empty audio stream")
+                    return@withContext false
+                }
+                lastCloudFailureReason = null
+                _lastVoiceError.value = null
                 _activeVoiceBackend.value = "ElevenLabs Flash v2.5 (${persona.label})"
                 playPcmStreamBlocking(stream, 24000)
             }
-        }.getOrDefault(false)
+        }.getOrElse { err ->
+            recordCloudVoiceFailure("ElevenLabs TTS error: ${err.localizedMessage ?: err.javaClass.simpleName}")
+            false
+        }
     }
 
     private suspend fun playGoogleCloudTts(text: String, apiKey: String): Boolean =
@@ -428,14 +528,28 @@ class TtsManager(
                     .post(body)
                     .build()
                 http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext false
-                    val raw = resp.body?.string() ?: return@withContext false
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val detail = extractShortHttpError(raw)
+                        recordCloudVoiceFailure(
+                            if (detail.isNotBlank()) "Google Cloud TTS HTTP ${resp.code}: $detail" else "Google Cloud TTS HTTP ${resp.code}"
+                        )
+                        return@withContext false
+                    }
                     val audioB64 = JSONObject(raw).optString("audioContent", "")
-                    if (audioB64.isBlank()) return@withContext false
+                    if (audioB64.isBlank()) {
+                        recordCloudVoiceFailure("Google Cloud TTS returned empty audio")
+                        return@withContext false
+                    }
+                    lastCloudFailureReason = null
+                    _lastVoiceError.value = null
                     _activeVoiceBackend.value = "Google Cloud Neural2"
                     playAudioBytesBlocking(Base64.decode(audioB64, Base64.DEFAULT), "mp3")
                 }
-            }.getOrDefault(false)
+            }.getOrElse { err ->
+                recordCloudVoiceFailure("Google Cloud TTS error: ${err.localizedMessage ?: err.javaClass.simpleName}")
+                false
+            }
         }
 
     /**

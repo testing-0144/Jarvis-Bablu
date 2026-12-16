@@ -51,6 +51,7 @@ import com.example.terminal.NaturalLanguageCommandSuggestion
 import com.example.terminal.RepoInstallPlan
 import com.example.terminal.TerminalLine
 import com.example.voice.BabluMicService
+import com.example.voice.GeminiLiveClient
 import com.example.whatsapp.WhatsAppAccessibilityBridge
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,6 +80,7 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
 
     val geofenceSyncStatus: StateFlow<String> = geofenceManager.syncStatus
     val activeVoiceBackend: StateFlow<String> = ttsManager.activeVoiceBackend
+    val lastVoiceError: StateFlow<String?> = ttsManager.lastVoiceError
     val liveOtaState: StateFlow<LiveOtaState> = liveOtaManager.stateFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), LiveOtaState())
     val recentNotifications: StateFlow<List<CapturedNotification>> =
@@ -208,10 +210,24 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateDialogDismissed = MutableStateFlow(false)
     val updateDialogDismissed: StateFlow<Boolean> = _updateDialogDismissed.asStateFlow()
 
+    private val _isGeminiLiveActive = MutableStateFlow(false)
+    val isGeminiLiveActive: StateFlow<Boolean> = _isGeminiLiveActive.asStateFlow()
+
+    private val _geminiLiveStatus = MutableStateFlow<String?>(null)
+    val geminiLiveStatus: StateFlow<String?> = _geminiLiveStatus.asStateFlow()
+
+    private var geminiLiveClient: GeminiLiveClient? = null
     private var activeTurnJob: Job? = null
 
-    val orbState: StateFlow<OrbState> = combine(
+    private val voiceActivityFlow = combine(
         voiceRecognizer.isListening,
+        _isGeminiLiveActive
+    ) { listening, geminiLive ->
+        listening || geminiLive
+    }
+
+    val orbState: StateFlow<OrbState> = combine(
+        voiceActivityFlow,
         _isThinking,
         ttsManager.isSpeaking,
         preferences,
@@ -258,6 +274,7 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startVoiceCapture() {
+        stopGeminiLiveVoice()
         ttsManager.stopSpeaking()
         if (preferences.value.killSwitchActive) {
             _statusBanner.value = "Kill Switch ON hai. Automation resume karne ke liye Kill Switch off karein."
@@ -271,6 +288,75 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopVoiceCapture() {
         voiceRecognizer.stopListening()
+    }
+
+    fun toggleGeminiLiveVoice() {
+        if (_isGeminiLiveActive.value) {
+            stopGeminiLiveVoice()
+        } else {
+            startGeminiLiveVoice()
+        }
+    }
+
+    fun startGeminiLiveVoice() {
+        if (preferences.value.killSwitchActive) {
+            _statusBanner.value = "Kill Switch ON hai. Pehle Kill Switch off karein."
+            return
+        }
+        if (!voiceRecognizer.hasRecordPermission()) {
+            _statusBanner.value = "Gemini Live ke liye microphone permission allow karein."
+            return
+        }
+        val key = ApiKeyClassifier.sanitizeKey(storedKeys.value.geminiKey)
+        if (key.isBlank()) {
+            _statusBanner.value = "Gemini Live ke liye Settings > Models & Keys mein Gemini API key save karein."
+            return
+        }
+        if (!brainRouter.isNetworkOnline()) {
+            _statusBanner.value = "Gemini Live ke liye internet connection zaroori hai."
+            return
+        }
+
+        stopGeminiLiveVoice()
+        voiceRecognizer.stopListening()
+        ttsManager.stopSpeaking()
+
+        val prefs = preferences.value
+        val prompt = "Tum ${prefs.assistantName} ho. ${prefs.ownerName} se short, natural Hinglish me real-time baat karo."
+        _isGeminiLiveActive.value = true
+        _geminiLiveStatus.value = "Connecting Gemini Live..."
+
+        val client = GeminiLiveClient(
+            apiKey = key,
+            voice = prefs.voicePersona.geminiVoice,
+            systemPrompt = prompt,
+            onStatus = { status ->
+                viewModelScope.launch {
+                    _geminiLiveStatus.value = status
+                    if (status.startsWith("Error:", ignoreCase = true) || status.startsWith("Band hua:", ignoreCase = true)) {
+                        _isGeminiLiveActive.value = false
+                        geminiLiveClient = null
+                        if (status.startsWith("Error:", ignoreCase = true)) {
+                            _statusBanner.value = "Gemini Live $status"
+                        }
+                    }
+                }
+            }
+        )
+        geminiLiveClient = client
+        client.start()
+    }
+
+    fun stopGeminiLiveVoice() {
+        geminiLiveClient?.stop()
+        geminiLiveClient = null
+        _isGeminiLiveActive.value = false
+        _geminiLiveStatus.value = null
+    }
+
+    override fun onCleared() {
+        stopGeminiLiveVoice()
+        super.onCleared()
     }
 
     fun sendUserMessage(
@@ -503,6 +589,7 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
             if (next) {
                 activeTurnJob?.cancel()
                 _isThinking.value = false
+                stopGeminiLiveVoice()
                 voiceRecognizer.stopListening()
                 ttsManager.stopSpeaking()
                 terminalRunner.stopActiveProcess()
@@ -759,6 +846,10 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissUpdateDialog() {
         _updateDialogDismissed.value = true
+    }
+
+    fun resetUpdateDialogDismissed() {
+        _updateDialogDismissed.value = false
     }
 
     private fun findSentenceBoundary(text: String): Int {

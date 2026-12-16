@@ -100,6 +100,9 @@ fun HomeScreen(
     partialTranscript: String,
     lastReply: String,
     voiceError: String?,
+    cloudVoiceError: String? = null,
+    isGeminiLiveActive: Boolean = false,
+    geminiLiveStatus: String? = null,
     isOnline: Boolean,
     hasActiveKey: Boolean,
     effectiveProviderLabel: String,
@@ -108,6 +111,7 @@ fun HomeScreen(
     activeApiCostUsd: Double = 0.0,
     onHoldTalkStart: () -> Unit,
     onHoldTalkStop: () -> Unit,
+    onToggleGeminiLive: () -> Unit = {},
     onToggleWakeWord: (Boolean) -> Unit,
     onToggleKillSwitch: () -> Unit,
     onCycleMode: () -> Unit,
@@ -332,18 +336,24 @@ fun HomeScreen(
             }
 
             // Live Reply / Transcript Card with 3-Dot Menu
-            AnimatedVisibility(visible = partialTranscript.isNotBlank() || lastReply.isNotBlank() || !voiceError.isNullOrBlank()) {
+            val combinedVoiceErr = voiceError?.takeIf { it.isNotBlank() } ?: cloudVoiceError?.takeIf { it.isNotBlank() }
+            AnimatedVisibility(visible = partialTranscript.isNotBlank() || lastReply.isNotBlank() || !combinedVoiceErr.isNullOrBlank()) {
                 val cardText = when {
                     !voiceError.isNullOrBlank() -> voiceError
                     partialTranscript.isNotBlank() -> "\"$partialTranscript\""
-                    else -> lastReply
+                    lastReply.isNotBlank() -> lastReply
+                    else -> combinedVoiceErr.orEmpty()
                 }
                 StitchGlassCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .animateContentSize(spring()),
                     highlightBorder = isSpeaking || partialTranscript.isNotBlank(),
-                    accentColor = if (!voiceError.isNullOrBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    accentColor = if (!combinedVoiceErr.isNullOrBlank() && lastReply.isBlank() && partialTranscript.isBlank()) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -354,13 +364,14 @@ fun HomeScreen(
                             text = when {
                                 !voiceError.isNullOrBlank() -> "VOICE STATUS"
                                 partialTranscript.isNotBlank() -> "LIVE TRANSCRIPT"
-                                else -> "LATEST RESPONSE • $effectiveProviderLabel"
+                                lastReply.isNotBlank() -> "LATEST RESPONSE • $effectiveProviderLabel"
+                                else -> "CLOUD VOICE FALLBACK"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFontFamily,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        if (voiceError.isNullOrBlank()) {
+                        if (voiceError.isNullOrBlank() && lastReply.isNotBlank()) {
                             StitchOverflowMenu(
                                 contentDescription = "Reply options",
                                 testTag = "home_reply_more_menu",
@@ -381,6 +392,14 @@ fun HomeScreen(
                         textAlign = TextAlign.Start,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (!cloudVoiceError.isNullOrBlank() && lastReply.isNotBlank()) {
+                        Text(
+                            text = "Voice warning: $cloudVoiceError",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
             }
 
@@ -427,6 +446,35 @@ fun HomeScreen(
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                     )
                 }
+            }
+
+            // Gemini Live Realtime Speech-to-Speech Button
+            FilledTonalButton(
+                onClick = onToggleGeminiLive,
+                shape = RoundedCornerShape(22.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = if (isGeminiLiveActive) MaterialTheme.colorScheme.errorContainer else ext.surfaceRaised,
+                    contentColor = if (isGeminiLiveActive) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.primary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("gemini_live_button")
+            ) {
+                Icon(
+                    imageVector = if (isGeminiLiveActive) Icons.Rounded.Stop else Icons.Outlined.GraphicEq,
+                    contentDescription = "Gemini Live speech to speech",
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (isGeminiLiveActive) {
+                        "Stop Gemini Live (${geminiLiveStatus ?: "Connected"})"
+                    } else {
+                        "Gemini Live Realtime Call (3.8)"
+                    },
+                    style = MaterialTheme.typography.labelLarge
+                )
             }
 
             // Morning Briefing Hero Card

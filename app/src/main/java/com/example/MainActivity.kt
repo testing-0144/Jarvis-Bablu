@@ -1,5 +1,6 @@
 package com.example
 
+import android.Manifest
 import android.os.Bundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -47,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -64,6 +66,7 @@ import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.RulesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.BabluTheme
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
 @Serializable object HomeRoute
@@ -84,6 +87,7 @@ private data class NavTab(
 class MainActivity : FragmentActivity() {
 
     private val viewModel: BabluViewModel by viewModels()
+    private var lastCheck = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -99,6 +103,22 @@ class MainActivity : FragmentActivity() {
                     )
                 } else {
                     BabluMainShell(viewModel = viewModel, activity = this)
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (System.currentTimeMillis() - lastCheck < 600_000L) return
+        lastCheck = System.currentTimeMillis()
+        lifecycleScope.launch {
+            val ota = (application as BabluApplication).liveOtaConfigManager
+            val s = ota.getSnapshot()
+            if (s.autoSyncOnLaunch && (s.releaseCheckUrl.isNotBlank() || s.manifestUrl.isNotBlank())) {
+                val res = ota.syncNow()
+                if (res.isSuccess && ota.getSnapshot().availableUpdate?.isUpdateAvailable == true) {
+                    viewModel.resetUpdateDialogDismissed()
                 }
             }
         }
@@ -161,9 +181,22 @@ private fun BabluMainShell(
     val geofenceStatus by viewModel.geofenceSyncStatus.collectAsStateWithLifecycle()
     val recentNotifications by viewModel.recentNotifications.collectAsStateWithLifecycle()
     val activeVoiceBackend by viewModel.activeVoiceBackend.collectAsStateWithLifecycle()
+    val lastVoiceError by viewModel.lastVoiceError.collectAsStateWithLifecycle()
+    val isGeminiLiveActive by viewModel.isGeminiLiveActive.collectAsStateWithLifecycle()
+    val geminiLiveStatus by viewModel.geminiLiveStatus.collectAsStateWithLifecycle()
     val liveOtaState by viewModel.liveOtaState.collectAsStateWithLifecycle()
     val isSyncingOta by viewModel.isSyncingOta.collectAsStateWithLifecycle()
     val updateDialogDismissed by viewModel.updateDialogDismissed.collectAsStateWithLifecycle()
+
+    val geminiLiveMicPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.startGeminiLiveVoice()
+        } else {
+            viewModel.openAppDetailsSettings()
+        }
+    }
 
     val callScreenRoleLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -324,6 +357,9 @@ private fun BabluMainShell(
                             partialTranscript = partialText,
                             lastReply = lastReply,
                             voiceError = voiceError,
+                            cloudVoiceError = lastVoiceError,
+                            isGeminiLiveActive = isGeminiLiveActive,
+                            geminiLiveStatus = geminiLiveStatus,
                             isOnline = viewModel.isNetworkOnline(),
                             hasActiveKey = keys.hasAnyOnlineLlmKey(),
                             effectiveProviderLabel = effectiveLabel,
@@ -332,6 +368,15 @@ private fun BabluMainShell(
                             activeApiCostUsd = activeApiCostUsd,
                             onHoldTalkStart = { viewModel.startVoiceCapture() },
                             onHoldTalkStop = { viewModel.stopVoiceCapture() },
+                            onToggleGeminiLive = {
+                                if (isGeminiLiveActive) {
+                                    viewModel.stopGeminiLiveVoice()
+                                } else if (viewModel.voiceRecognizer.hasRecordPermission()) {
+                                    viewModel.startGeminiLiveVoice()
+                                } else {
+                                    geminiLiveMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
                             onToggleWakeWord = { viewModel.toggleWakeWord(it) },
                             onToggleKillSwitch = { viewModel.toggleKillSwitch() },
                             onCycleMode = {
@@ -471,6 +516,7 @@ private fun BabluMainShell(
                             storedKeys = keys,
                             hindiPackStatus = hindiStatus,
                             activeVoiceBackend = activeVoiceBackend,
+                            lastVoiceError = lastVoiceError,
                             liveOtaState = liveOtaState,
                             isSyncingOta = isSyncingOta,
                             isBatteryOptIgnored = viewModel.isBatteryOptimizationIgnored(),

@@ -132,9 +132,9 @@ class AssistantNameStore(private val context: Context) {
             languagePref = LanguagePref.entries.firstOrNull { it.key == p[LANGUAGE_PREF] } ?: LanguagePref.AUTO,
             activeProvider = ProviderType.entries.firstOrNull { it.key == p[ACTIVE_PROVIDER] } ?: ProviderType.GEMINI,
             fallbackProvider = ProviderType.entries.firstOrNull { it.key == p[FALLBACK_PROVIDER] } ?: ProviderType.OPENAI,
-            geminiModel = p[GEMINI_MODEL]?.takeIf { it.isNotBlank() } ?: ProviderType.GEMINI.defaultModel,
+            geminiModel = normalizeGeminiModel(p[GEMINI_MODEL]),
             openAiModel = p[OPENAI_MODEL]?.takeIf { it.isNotBlank() } ?: ProviderType.OPENAI.defaultModel,
-            claudeModel = p[CLAUDE_MODEL]?.takeIf { it.isNotBlank() } ?: ProviderType.CLAUDE.defaultModel,
+            claudeModel = normalizeClaudeModel(p[CLAUDE_MODEL]),
             customModel = p[CUSTOM_MODEL]?.takeIf { it.isNotBlank() } ?: ProviderType.CUSTOM.defaultModel,
             ttsEngine = TtsEngine.entries.firstOrNull { it.key == p[TTS_ENGINE] } ?: TtsEngine.AUTO_REALISTIC,
             voicePersona = VoicePersona.entries.firstOrNull { it.key == p[VOICE_PERSONA] } ?: VoicePersona.AOEDE,
@@ -240,6 +240,29 @@ class AssistantNameStore(private val context: Context) {
         context.assistantPrefsStore.edit { it[LANGUAGE_PREF] = lang.key }
     }
 
+    private fun normalizeGeminiModel(raw: String?): String {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isBlank()) return ProviderType.GEMINI.defaultModel
+        val retired = setOf(
+            "gemini-2.5-flash",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-exp",
+            "gemini-1.5-flash",
+            "gemini-2.5-flash-preview-tts"
+        )
+        return if (clean.lowercase() in retired) ProviderType.GEMINI.defaultModel else clean
+    }
+
+    private fun normalizeClaudeModel(raw: String?): String {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isBlank()) return ProviderType.CLAUDE.defaultModel
+        return if (clean.equals("claude-3-5-haiku-latest", ignoreCase = true)) {
+            ProviderType.CLAUDE.defaultModel
+        } else {
+            clean
+        }
+    }
+
     suspend fun setProviders(
         active: ProviderType,
         fallback: ProviderType,
@@ -251,9 +274,9 @@ class AssistantNameStore(private val context: Context) {
         context.assistantPrefsStore.edit { p ->
             p[ACTIVE_PROVIDER] = active.key
             p[FALLBACK_PROVIDER] = fallback.key
-            p[GEMINI_MODEL] = geminiModel.ifBlank { ProviderType.GEMINI.defaultModel }
+            p[GEMINI_MODEL] = normalizeGeminiModel(geminiModel)
             p[OPENAI_MODEL] = openAiModel.ifBlank { ProviderType.OPENAI.defaultModel }
-            p[CLAUDE_MODEL] = claudeModel.ifBlank { ProviderType.CLAUDE.defaultModel }
+            p[CLAUDE_MODEL] = normalizeClaudeModel(claudeModel)
             p[CUSTOM_MODEL] = customModel.ifBlank { ProviderType.CUSTOM.defaultModel }
         }
     }
