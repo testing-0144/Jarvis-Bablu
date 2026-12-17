@@ -130,6 +130,23 @@ fun LiveUpdatesAndSkillsSection(
                         )
                     }
                 }
+                if (liveOtaState.remoteModels.hasAnyOverride()) {
+                    val rm = liveOtaState.remoteModels
+                    Text(
+                        text = buildString {
+                            append("Live Models: ")
+                            append(listOfNotNull(
+                                rm.geminiModel.takeIf { it.isNotBlank() }?.let { "Gemini=$it" },
+                                rm.geminiTtsModel.takeIf { it.isNotBlank() }?.let { "TTS=$it" },
+                                rm.geminiLiveModel.takeIf { it.isNotBlank() }?.let { "Live=${it.removePrefix("models/")}" },
+                                rm.claudeModel.takeIf { it.isNotBlank() }?.let { "Claude=$it" }
+                            ).joinToString(" • "))
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Text(
                     text = liveOtaState.lastSyncStatus,
                     style = MaterialTheme.typography.bodySmall,
@@ -137,7 +154,7 @@ fun LiveUpdatesAndSkillsSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "AI prompts, persona rules aur voice/terminal skills bina naya APK download kiye GitHub repo ya JSON URL se turant update ho jate hain. Jab GitHub Release par naya APK aaye, launch par update popup dikhega.",
+                    text = "Dual-Layer OTA: (1) Prompts, models (Gemini/Claude/TTS/Live) aur skills live-config.json se bina APK download ke real-time update hote hain. (2) Code push karne par GitHub Actions naya signed APK Release bana deta hai aur app mein Update popup aata hai.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -211,6 +228,19 @@ fun LiveUpdatesAndSkillsSection(
                         .fillMaxWidth()
                         .testTag("ota_github_repo_input")
                 )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.AssistChip(
+                        onClick = {
+                            githubRepoInput = LiveOtaConfigManager.DEFAULT_GITHUB_REPO
+                            LiveOtaConfigManager.suggestUrlsForRepo(LiveOtaConfigManager.DEFAULT_GITHUB_REPO)?.let { (m, r) ->
+                                manifestUrl = m
+                                releaseUrl = r
+                                onSyncOta(m, r, autoSync, githubToken)
+                            }
+                        },
+                        label = { Text("Quick Link: ${LiveOtaConfigManager.DEFAULT_GITHUB_REPO}") }
+                    )
+                }
                 OutlinedTextField(
                     value = githubToken,
                     onValueChange = { githubToken = it },

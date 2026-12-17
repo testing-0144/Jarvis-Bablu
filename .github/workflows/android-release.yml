@@ -1,0 +1,107 @@
+name: Auto Build & Release Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - 'live-config.json'
+      - 'README.md'
+  workflow_dispatch:
+    inputs:
+      release_notes:
+        description: 'Optional release notes for this APK build'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build_and_release:
+    name: Test, Sign & Publish APK Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Compute release version & tag
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            VER_NAME="${TAG#v}"
+          else
+            VER_NAME="1.0.${GITHUB_RUN_NUMBER}"
+            TAG="v${VER_NAME}"
+          fi
+          VER_CODE=$((100 + GITHUB_RUN_NUMBER))
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare signing keystore (Release secret or repo debug.keystore)
+        id: sign
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | tr -d '\n' | base64 -d > my-upload-key.jks
+            echo "gradle_task=assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "apk_glob=app/build/outputs/apk/release/*.apk" >> "$GITHUB_OUTPUT"
+          else
+            base64 -d debug.keystore.base64 > debug.keystore
+            echo "gradle_task=assembleDebug" >> "$GITHUB_OUTPUT"
+            echo "apk_glob=app/build/outputs/apk/debug/*.apk" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.*" --max-workers=1
+
+      - name: Build signed APK
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          ./gradlew :app:${{ steps.sign.outputs.gradle_task }} \
+            -PAPP_VERSION_CODE=${{ steps.ver.outputs.version_code }} \
+            -PAPP_VERSION_NAME=${{ steps.ver.outputs.version_name }}
+          mkdir -p dist
+          APK_SRC=$(ls ${{ steps.sign.outputs.apk_glob }} | head -n 1)
+          cp "$APK_SRC" "dist/Bablu-${{ steps.ver.outputs.version_name }}.apk"
+
+      - name: Publish GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "Bablu ${{ steps.ver.outputs.tag }}"
+          make_latest: true
+          generate_release_notes: true
+          body: |
+            Automated build from commit `${{ github.sha }}`
+            versionCode: ${{ steps.ver.outputs.version_code }}
+            versionName: ${{ steps.ver.outputs.version_name }}
+            ${{ github.event.inputs.release_notes }}
+          files: |
+            dist/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

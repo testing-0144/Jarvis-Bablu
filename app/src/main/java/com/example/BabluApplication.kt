@@ -53,7 +53,7 @@ class BabluApplication : Application() {
         brainRouter = BrainRouter(this, repository, safFileAssistant, liveOtaConfigManager = liveOtaConfigManager)
         geofenceManager = GeofenceManager(this, repository)
         toolExecutor = PhoneToolExecutor(this, repository, geofenceManager, safFileAssistant)
-        ttsManager = TtsManager(this, repository)
+        ttsManager = TtsManager(this, repository, liveOtaConfigManager = liveOtaConfigManager)
         voiceRecognizer = VoiceRecognizerManager(this, ttsManager)
         reaEccEngine = ReaEccEngine(this, brainRouter)
         terminalRunner = TerminalRunner(
@@ -74,6 +74,7 @@ class BabluApplication : Application() {
                 minute = prefs.briefingMinute,
                 enabled = prefs.briefingEnabled && !prefs.killSwitchActive
             )
+            liveOtaConfigManager.ensureDefaultRepoSeededIfUnset()
             val ota = liveOtaConfigManager.getSnapshot()
             if (ota.autoSyncOnLaunch && (ota.manifestUrl.isNotBlank() || ota.releaseCheckUrl.isNotBlank())) {
                 liveOtaConfigManager.syncNow()

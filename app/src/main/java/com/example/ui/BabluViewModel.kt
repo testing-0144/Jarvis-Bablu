@@ -326,10 +326,12 @@ class BabluViewModel(application: Application) : AndroidViewModel(application) {
         _isGeminiLiveActive.value = true
         _geminiLiveStatus.value = "Connecting Gemini Live..."
 
+        val liveModel = liveOtaState.value.remoteModels.geminiLiveModel.ifBlank { "models/gemini-3.8-live" }
         val client = GeminiLiveClient(
             apiKey = key,
             voice = prefs.voicePersona.geminiVoice,
             systemPrompt = prompt,
+            modelName = liveModel,
             onStatus = { status ->
                 viewModelScope.launch {
                     _geminiLiveStatus.value = status

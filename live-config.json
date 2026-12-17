@@ -1,0 +1,43 @@
+{
+  "config_version": 2,
+  "prompt_addendum": "Always reply cleanly in natural Hinglish unless the user speaks Hindi, Urdu, Kannada, or English. Keep voice responses concise and practical.",
+  "models": {
+    "gemini": "gemini-3.8-flash",
+    "gemini_tts": "gemini-3.8-flash-tts",
+    "gemini_live": "models/gemini-3.8-live",
+    "openai": "gpt-4o-mini",
+    "claude": "claude-haiku-5-5"
+  },
+  "skills": [
+    {
+      "id": "daily_standup",
+      "title": "Daily Hinglish Planner",
+      "trigger_phrase": "mera plan banao",
+      "category": "Productivity",
+      "prompt_template": "User ke aaj ke top 3 priority tasks, time blocks aur focus reminders simple Hinglish bullets mein banao.",
+      "terminal_command": ""
+    },
+    {
+      "id": "phone_health",
+      "title": "Realtime Device Doctor",
+      "trigger_phrase": "phone health check",
+      "category": "System",
+      "prompt_template": "",
+      "terminal_command": "jarvis doctor"
+    },
+    {
+      "id": "net_diag",
+      "title": "Live Network Diagnostic",
+      "trigger_phrase": "network test chalao",
+      "category": "Network",
+      "prompt_template": "",
+      "terminal_command": "netcheck"
+    }
+  ],
+  "app_update": {
+    "latest_version_code": 1,
+    "latest_version_name": "1.0",
+    "download_url": "https://github.com/testing-0144/Jarvis-Bablu/releases/latest",
+    "notes": "Zero-APK live models (Gemini 3.8 + Claude Haiku 5.5 + Live Voice) active."
+  }
+}

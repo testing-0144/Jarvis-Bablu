@@ -48,6 +48,19 @@ data class AppUpdateBanner(
     val isUpdateAvailable: Boolean
 )
 
+data class RemoteModelConfig(
+    val geminiModel: String = "",
+    val geminiTtsModel: String = "",
+    val geminiLiveModel: String = "",
+    val openAiModel: String = "",
+    val claudeModel: String = "",
+    val customModel: String = ""
+) {
+    fun hasAnyOverride(): Boolean =
+        geminiModel.isNotBlank() || geminiTtsModel.isNotBlank() || geminiLiveModel.isNotBlank() ||
+            openAiModel.isNotBlank() || claudeModel.isNotBlank() || customModel.isNotBlank()
+}
+
 data class LiveOtaState(
     val manifestUrl: String = "",
     val releaseCheckUrl: String = "",
@@ -57,6 +70,7 @@ data class LiveOtaState(
     val lastSyncStatus: String = "Built-in live skills active (no remote URL set yet)",
     val livePromptAddendum: String = "",
     val dynamicSkills: List<DynamicOtaSkill> = defaultSeedSkills(),
+    val remoteModels: RemoteModelConfig = RemoteModelConfig(),
     val availableUpdate: AppUpdateBanner? = null,
     val connectedRepoFullName: String = "",
     val connectedRepoVisibility: String = "",
@@ -91,6 +105,8 @@ class LiveOtaConfigManager(
 ) {
 
     companion object {
+        const val DEFAULT_GITHUB_REPO = "testing-0144/Jarvis-Bablu"
+
         private val KEY_MANIFEST_URL = stringPreferencesKey("ota_manifest_url")
         private val KEY_RELEASE_URL = stringPreferencesKey("ota_release_url")
         private val KEY_AUTO_SYNC = booleanPreferencesKey("ota_auto_sync")
@@ -99,6 +115,7 @@ class LiveOtaConfigManager(
         private val KEY_LAST_STATUS = stringPreferencesKey("ota_last_status")
         private val KEY_PROMPT_ADDENDUM = stringPreferencesKey("ota_prompt_addendum")
         private val KEY_SKILLS_JSON = stringPreferencesKey("ota_skills_json")
+        private val KEY_MODELS_JSON = stringPreferencesKey("ota_models_json")
         private val KEY_UPDATE_JSON = stringPreferencesKey("ota_update_json")
         private val KEY_CONN_REPO = stringPreferencesKey("ota_conn_repo")
         private val KEY_CONN_VISIBILITY = stringPreferencesKey("ota_conn_visibility")
@@ -194,10 +211,39 @@ class LiveOtaConfigManager(
                 "https://api.github.com/repos/${ref.first}/${ref.second}/releases/latest"
         }
 
+        fun isRemoteVersionNewer(remoteVersionName: String, remoteVersionCode: Int? = null): Boolean {
+            if (remoteVersionCode != null && remoteVersionCode > 0) {
+                return remoteVersionCode > BuildConfig.VERSION_CODE
+            }
+            val rParts = remoteVersionName.removePrefix("v").trim()
+                .split(Regex("[^0-9]+"))
+                .filter { it.isNotBlank() }
+                .mapNotNull { it.toIntOrNull() }
+            val lParts = BuildConfig.VERSION_NAME.removePrefix("v").trim()
+                .split(Regex("[^0-9]+"))
+                .filter { it.isNotBlank() }
+                .mapNotNull { it.toIntOrNull() }
+            if (rParts.isEmpty()) return false
+            val maxLen = maxOf(rParts.size, lParts.size)
+            for (i in 0 until maxLen) {
+                val r = rParts.getOrElse(i) { 0 }
+                val l = lParts.getOrElse(i) { 0 }
+                if (r != l) return r > l
+            }
+            return false
+        }
+
         fun sampleManifestTemplate(): String = """
             {
               "config_version": 2,
               "prompt_addendum": "Always address the owner respectfully and keep voice replies crisp.",
+              "models": {
+                "gemini": "gemini-3.8-flash",
+                "gemini_tts": "gemini-3.8-flash-tts",
+                "gemini_live": "models/gemini-3.8-live",
+                "openai": "gpt-4o-mini",
+                "claude": "claude-haiku-5-5"
+              },
               "skills": [
                 {
                   "id": "cricket_brief",
@@ -219,7 +265,7 @@ class LiveOtaConfigManager(
               "app_update": {
                 "latest_version_code": 2,
                 "latest_version_name": "1.1.0",
-                "download_url": "https://github.com/your-user/bablu/releases/latest",
+                "download_url": "https://github.com/testing-0144/Jarvis-Bablu/releases/latest",
                 "notes": "New UI & native capabilities"
               }
             }
@@ -233,6 +279,11 @@ class LiveOtaConfigManager(
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
+    @Volatile
+    private var latestStateCache: LiveOtaState = LiveOtaState()
+
+    fun currentState(): LiveOtaState = latestStateCache
+
     val stateFlow: Flow<LiveOtaState> = context.liveOtaStore.data.map { p ->
         val rawSkills = p[KEY_SKILLS_JSON]
         val skills = if (rawSkills.isNullOrBlank()) {
@@ -240,6 +291,7 @@ class LiveOtaConfigManager(
         } else {
             parseSkillsJson(rawSkills)
         }
+        val remoteModels = p[KEY_MODELS_JSON]?.takeIf { it.isNotBlank() }?.let { parseModelsJson(it) } ?: RemoteModelConfig()
         val updateBanner = p[KEY_UPDATE_JSON]?.takeIf { it.isNotBlank() }?.let { parseUpdateBannerJson(it) }
         LiveOtaState(
             manifestUrl = p[KEY_MANIFEST_URL].orEmpty(),
@@ -250,15 +302,26 @@ class LiveOtaConfigManager(
             lastSyncStatus = p[KEY_LAST_STATUS] ?: "Built-in live skills active",
             livePromptAddendum = p[KEY_PROMPT_ADDENDUM].orEmpty(),
             dynamicSkills = skills,
+            remoteModels = remoteModels,
             availableUpdate = updateBanner,
             connectedRepoFullName = p[KEY_CONN_REPO].orEmpty(),
             connectedRepoVisibility = p[KEY_CONN_VISIBILITY].orEmpty(),
             connectedDefaultBranch = p[KEY_CONN_BRANCH].orEmpty(),
             connectedPushedAt = p[KEY_CONN_PUSHED_AT].orEmpty()
-        )
+        ).also { latestStateCache = it }
     }
 
     suspend fun getSnapshot(): LiveOtaState = stateFlow.first()
+
+    suspend fun ensureDefaultRepoSeededIfUnset() {
+        val isRobolectric = "robolectric".equals(android.os.Build.FINGERPRINT, ignoreCase = true)
+        if (isRobolectric) return
+        val cur = getSnapshot()
+        if (cur.manifestUrl.isBlank() && cur.releaseCheckUrl.isBlank()) {
+            val urls = suggestUrlsForRepo(DEFAULT_GITHUB_REPO) ?: return
+            saveUrlsAndAutoSync(urls.first, urls.second, cur.autoSyncOnLaunch)
+        }
+    }
 
     suspend fun saveUrlsAndAutoSync(
         manifestUrl: String,
@@ -343,6 +406,7 @@ class LiveOtaConfigManager(
         var nextVersion = cur.configVersion
         var nextAddendum = cur.livePromptAddendum
         var nextSkills = cur.dynamicSkills
+        var nextModels = cur.remoteModels
         var nextUpdate = cur.availableUpdate
         var connRepo = cur.connectedRepoFullName
         var connVis = cur.connectedRepoVisibility
@@ -375,6 +439,9 @@ class LiveOtaConfigManager(
                 nextVersion = json.optInt("config_version", cur.configVersion)
                 if (json.has("prompt_addendum")) {
                     nextAddendum = json.optString("prompt_addendum", "").trim()
+                }
+                json.optJSONObject("models")?.let { mObj ->
+                    nextModels = parseModelsJson(mObj.toString())
                 }
                 val remoteArr = json.optJSONArray("skills")
                 if (remoteArr != null) {
@@ -412,7 +479,8 @@ class LiveOtaConfigManager(
                         isUpdateAvailable = latestCode > BuildConfig.VERSION_CODE && dlUrl.isNotBlank()
                     )
                 }
-                summaries.add("Config v$nextVersion synced (${nextSkills.size} live skills)")
+                val modelTag = if (nextModels.hasAnyOverride()) " + live models" else ""
+                summaries.add("Config v$nextVersion synced (${nextSkills.size} live skills$modelTag)")
             } else {
                 manifestError = res.exceptionOrNull()?.message ?: "Manifest fetch failed"
             }
@@ -489,6 +557,7 @@ class LiveOtaConfigManager(
                 })
             }
             p[KEY_SKILLS_JSON] = arr.toString()
+            p[KEY_MODELS_JSON] = modelsToJson(nextModels).toString()
             if (nextUpdate != null) {
                 p[KEY_UPDATE_JSON] = JSONObject().apply {
                     put("latest_version_name", nextUpdate.latestVersionName)
@@ -499,6 +568,21 @@ class LiveOtaConfigManager(
                 }.toString()
             }
         }
+        latestStateCache = cur.copy(
+            manifestUrl = if (manifestUrlOverride != null) mUrl else cur.manifestUrl,
+            releaseCheckUrl = if (releaseUrlOverride != null) rUrl else cur.releaseCheckUrl,
+            configVersion = nextVersion,
+            lastSyncedAtMs = now,
+            lastSyncStatus = finalMsg,
+            livePromptAddendum = nextAddendum,
+            dynamicSkills = nextSkills,
+            remoteModels = nextModels,
+            availableUpdate = nextUpdate,
+            connectedRepoFullName = connRepo,
+            connectedRepoVisibility = connVis,
+            connectedDefaultBranch = connBranch,
+            connectedPushedAt = connPushed
+        )
         Result.success(finalMsg)
     }
 
@@ -569,6 +653,7 @@ class LiveOtaConfigManager(
             "prompt_addendum",
             state.livePromptAddendum.ifBlank { "Always reply clearly in warm Hinglish." }
         )
+        root.put("models", modelsToJson(state.remoteModels))
         val arr = JSONArray()
         state.dynamicSkills.forEach { s ->
             arr.put(JSONObject().apply {
@@ -584,10 +669,19 @@ class LiveOtaConfigManager(
         root.put("app_update", JSONObject().apply {
             put("latest_version_code", BuildConfig.VERSION_CODE)
             put("latest_version_name", BuildConfig.VERSION_NAME)
-            put("download_url", "https://github.com/${state.connectedRepoFullName.ifBlank { "owner/repo" }}/releases/latest")
+            put("download_url", "https://github.com/${state.connectedRepoFullName.ifBlank { DEFAULT_GITHUB_REPO }}/releases/latest")
             put("notes", "Bablu OTA Config")
         })
         return root.toString(2)
+    }
+
+    private fun modelsToJson(models: RemoteModelConfig): JSONObject = JSONObject().apply {
+        put("gemini", models.geminiModel.ifBlank { "gemini-3.8-flash" })
+        put("gemini_tts", models.geminiTtsModel.ifBlank { "gemini-3.8-flash-tts" })
+        put("gemini_live", models.geminiLiveModel.ifBlank { "models/gemini-3.8-live" })
+        put("openai", models.openAiModel.ifBlank { "gpt-4o-mini" })
+        put("claude", models.claudeModel.ifBlank { "claude-haiku-5-5" })
+        if (models.customModel.isNotBlank()) put("custom", models.customModel)
     }
 
     private fun buildGitHubRequest(url: String, token: String, acceptHeader: String = "application/vnd.github+json"): Request.Builder {
@@ -729,17 +823,29 @@ class LiveOtaConfigManager(
         }
         if (obj.has("tag_name")) {
             val tag = obj.optString("tag_name", "").trim()
-            val normTag = tag.removePrefix("v").trim()
-            val assetUrl = obj.optJSONArray("assets")
-                ?.optJSONObject(0)
-                ?.optString("browser_download_url", "")
-                .orEmpty()
-            val dl = assetUrl.ifBlank { obj.optString("html_url", "").trim() }
+            val assets = obj.optJSONArray("assets")
+            var apkAssetUrl = ""
+            var firstAssetUrl = ""
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    val u = a.optString("browser_download_url", "").trim()
+                    val n = a.optString("name", "").trim()
+                    if (firstAssetUrl.isBlank() && u.isNotBlank()) firstAssetUrl = u
+                    if (u.isNotBlank() && (n.endsWith(".apk", ignoreCase = true) || u.endsWith(".apk", ignoreCase = true))) {
+                        apkAssetUrl = u
+                        break
+                    }
+                }
+            }
+            val dl = apkAssetUrl.ifBlank { firstAssetUrl }.ifBlank { obj.optString("html_url", "").trim() }
             val notes = obj.optString("body", "").take(240).trim()
-            val newer = normTag.isNotBlank() && normTag != BuildConfig.VERSION_NAME
+            val codeMatch = Regex("""versionCode\s*[:=]\s*(\d+)""", RegexOption.IGNORE_CASE).find(notes)
+            val embeddedCode = codeMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val newer = isRemoteVersionNewer(tag, embeddedCode)
             return AppUpdateBanner(
                 latestVersionName = tag,
-                latestVersionCode = if (newer) BuildConfig.VERSION_CODE + 1 else BuildConfig.VERSION_CODE,
+                latestVersionCode = embeddedCode ?: if (newer) BuildConfig.VERSION_CODE + 1 else BuildConfig.VERSION_CODE,
                 downloadUrl = dl,
                 releaseNotes = notes,
                 isUpdateAvailable = newer && dl.isNotBlank()
@@ -747,6 +853,18 @@ class LiveOtaConfigManager(
         }
         return null
     }
+
+    private fun parseModelsJson(raw: String): RemoteModelConfig = runCatching {
+        val obj = JSONObject(raw)
+        RemoteModelConfig(
+            geminiModel = obj.optString("gemini", obj.optString("geminiModel", "")).trim(),
+            geminiTtsModel = obj.optString("gemini_tts", obj.optString("geminiTtsModel", "")).trim(),
+            geminiLiveModel = obj.optString("gemini_live", obj.optString("geminiLiveModel", "")).trim(),
+            openAiModel = obj.optString("openai", obj.optString("openAiModel", "")).trim(),
+            claudeModel = obj.optString("claude", obj.optString("claudeModel", "")).trim(),
+            customModel = obj.optString("custom", obj.optString("customModel", "")).trim()
+        )
+    }.getOrDefault(RemoteModelConfig())
 
     private fun parseSkillsJson(raw: String): List<DynamicOtaSkill> = runCatching {
         val arr = JSONArray(raw)

@@ -70,15 +70,18 @@ class BrainRouter(
     private fun resolveEffectiveConfig(
         prefs: AssistantPreferences,
         rawKeys: StoredKeysSnapshot
-    ): NormalizedProviderConfig = ApiKeyClassifier.normalizeForSave(
-        active = prefs.activeProvider,
-        fallback = prefs.fallbackProvider,
-        geminiModel = prefs.geminiModel,
-        openAiModel = prefs.openAiModel,
-        claudeModel = prefs.claudeModel,
-        customModel = prefs.customModel,
-        rawKeys = rawKeys
-    )
+    ): NormalizedProviderConfig {
+        val remote = liveOtaConfigManager?.currentState()?.remoteModels
+        return ApiKeyClassifier.normalizeForSave(
+            active = prefs.activeProvider,
+            fallback = prefs.fallbackProvider,
+            geminiModel = remote?.geminiModel?.takeIf { it.isNotBlank() } ?: prefs.geminiModel,
+            openAiModel = remote?.openAiModel?.takeIf { it.isNotBlank() } ?: prefs.openAiModel,
+            claudeModel = remote?.claudeModel?.takeIf { it.isNotBlank() } ?: prefs.claudeModel,
+            customModel = remote?.customModel?.takeIf { it.isNotBlank() } ?: prefs.customModel,
+            rawKeys = rawKeys
+        )
+    }
 
     suspend fun processUserTurn(
         userText: String,

@@ -16,6 +16,7 @@ import com.example.model.AssistantMode
 import com.example.model.LanguagePref
 import com.example.model.TtsEngine
 import com.example.model.VoicePersona
+import com.example.ota.LiveOtaConfigManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,7 +47,8 @@ class TtsManager(
     private val repository: BabluRepository,
     private val geminiBaseUrl: String = "https://generativelanguage.googleapis.com",
     private val openAiBaseUrl: String = "https://api.openai.com/v1",
-    private val elevenLabsBaseUrl: String = "https://api.elevenlabs.io/v1"
+    private val elevenLabsBaseUrl: String = "https://api.elevenlabs.io/v1",
+    private val liveOtaConfigManager: LiveOtaConfigManager? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val http = OkHttpClient.Builder()
@@ -331,7 +333,10 @@ class TtsManager(
         runCatching {
             val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
             val base = geminiBaseUrl.trimEnd('/')
-            val url = "$base/v1beta/models/gemini-3.8-flash-tts:generateContent?key=$encodedKey"
+            val remoteTtsModel = liveOtaConfigManager?.currentState()?.remoteModels?.geminiTtsModel
+                ?.trim()?.removePrefix("models/")?.takeIf { it.isNotBlank() }
+                ?: "gemini-3.8-flash-tts"
+            val url = "$base/v1beta/models/$remoteTtsModel:generateContent?key=$encodedKey"
             val bodyJson = JSONObject().apply {
                 put(
                     "contents",

@@ -5,10 +5,13 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Base64
+import com.example.brain.BrainRouter
 import com.example.brain.PromptBuilder
 import com.example.data.BabluRepository
 import com.example.data.local.AssistantPreferences
 import com.example.data.local.StoredKeysSnapshot
+import com.example.files.SafFileAssistant
+import com.example.model.ProviderType
 import com.example.model.VoicePersona
 import com.example.ota.DynamicOtaSkill
 import com.example.ota.LiveOtaConfigManager
@@ -19,6 +22,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -112,10 +116,10 @@ class VoiceAndOtaTest {
             assertEquals(7, snap.configVersion)
             assertEquals("Respond with warm Hinglish precision.", snap.livePromptAddendum)
             assertTrue(snap.dynamicSkills.any { it.id == "live_cricket" && it.isRemote })
-            assertNotNull(snap.availableUpdate)
-            assertTrue(snap.availableUpdate!!.isUpdateAvailable)
-            assertEquals("v9.9.9", snap.availableUpdate!!.latestVersionName)
-            assertTrue(snap.availableUpdate!!.downloadUrl.endsWith("bablu.apk"))
+            val upd = requireNotNull(snap.availableUpdate)
+            assertTrue(upd.isUpdateAvailable)
+            assertEquals("v9.9.9", upd.latestVersionName)
+            assertTrue(upd.downloadUrl.endsWith("bablu.apk"))
 
             val matched = ota.matchTriggerSkill("Bablu cricket quiz chalao", snap.dynamicSkills)
             assertEquals("live_cricket", matched?.id)
@@ -327,6 +331,192 @@ class VoiceAndOtaTest {
             assertEquals("ghp_privateRepoToken999", snap.githubToken)
             assertEquals("AIzaTest1234567890", snap.geminiKey)
         } finally {
+            repo.database.close()
+        }
+    }
+
+    @Test
+    fun `liveOta remote models override BrainRouter and TtsManager dynamically without APK rebuild`() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        enableNetworkCapabilities(context)
+        val repo = BabluRepository(context)
+        val ota = LiveOtaConfigManager(context, repo.keyVault)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+
+        var capturedChatPath = ""
+        var capturedTtsPath = ""
+        val pcmSample = ByteArray(64) { 21 }
+        val pcmBase64 = Base64.encodeToString(pcmSample, Base64.NO_WRAP)
+
+        server.createContext("/live-config.json") { exchange ->
+            val manifest = JSONObject().apply {
+                put("config_version", 9)
+                put(
+                    "models",
+                    JSONObject().apply {
+                        put("gemini", "gemini-4.0-pro-live")
+                        put("gemini_tts", "gemini-4.0-flash-tts")
+                        put("gemini_live", "models/gemini-4.0-live")
+                        put("claude", "claude-haiku-5-5")
+                    }
+                )
+            }.toString()
+            val bytes = manifest.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+
+        server.createContext("/releases-latest.json") { exchange ->
+            val gh = JSONObject().apply {
+                put("tag_name", "v1.0.5")
+                put("html_url", "https://github.com/testing-0144/Jarvis-Bablu/releases/tag/v1.0.5")
+                put("body", "Automated CI release\nversionCode: 42")
+                put(
+                    "assets",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("name", "checksums.txt")
+                                .put("browser_download_url", "https://github.com/testing-0144/Jarvis-Bablu/releases/download/v1.0.5/checksums.txt")
+                        )
+                        .put(
+                            JSONObject()
+                                .put("name", "Bablu-1.0.5.apk")
+                                .put("browser_download_url", "https://github.com/testing-0144/Jarvis-Bablu/releases/download/v1.0.5/Bablu-1.0.5.apk")
+                        )
+                )
+            }.toString()
+            val bytes = gh.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+
+        server.createContext("/v1beta/models/") { exchange ->
+            val path = exchange.requestURI.path
+            val bodyJson = if (path.contains("flash-tts")) {
+                capturedTtsPath = path
+                JSONObject().put(
+                    "candidates",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "content",
+                            JSONObject().put(
+                                "parts",
+                                JSONArray().put(
+                                    JSONObject().put(
+                                        "inlineData",
+                                        JSONObject()
+                                            .put("mimeType", "audio/L16;rate=24000")
+                                            .put("data", pcmBase64)
+                                    )
+                                )
+                            )
+                        )
+                    )
+                ).toString()
+            } else {
+                capturedChatPath = path
+                val replyPayload = JSONObject().put("reply", "OTA model synced!").toString()
+                JSONObject().apply {
+                    put(
+                        "candidates",
+                        JSONArray().put(
+                            JSONObject().put(
+                                "content",
+                                JSONObject().put(
+                                    "parts",
+                                    JSONArray().put(JSONObject().put("text", replyPayload))
+                                )
+                            )
+                        )
+                    )
+                    put(
+                        "usageMetadata",
+                        JSONObject().put("promptTokenCount", 12).put("candidatesTokenCount", 6)
+                    )
+                }.toString()
+            }
+            val bytes = bodyJson.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+
+        server.start()
+        val baseUrl = "http://127.0.0.1:${server.address.port}"
+        val brainRouter = BrainRouter(
+            context = context,
+            repository = repo,
+            safFileAssistant = SafFileAssistant(context),
+            geminiBaseUrl = baseUrl,
+            openAiBaseUrl = "$baseUrl/v1",
+            claudeBaseUrl = "$baseUrl/v1/messages",
+            liveOtaConfigManager = ota
+        )
+        val tts = TtsManager(
+            context = context,
+            repository = repo,
+            geminiBaseUrl = baseUrl,
+            openAiBaseUrl = "$baseUrl/v1",
+            elevenLabsBaseUrl = "$baseUrl/v1",
+            liveOtaConfigManager = ota
+        )
+
+        try {
+            // Semantic version checks without explicit versionCode
+            assertTrue(LiveOtaConfigManager.isRemoteVersionNewer("v1.0.5"))
+            assertFalse(LiveOtaConfigManager.isRemoteVersionNewer("v1.0.0"))
+
+            val syncRes = ota.syncNow(
+                manifestUrlOverride = "$baseUrl/live-config.json",
+                releaseUrlOverride = "$baseUrl/releases-latest.json"
+            )
+            assertTrue(syncRes.isSuccess)
+            val snap = ota.getSnapshot()
+            assertEquals("gemini-4.0-pro-live", snap.remoteModels.geminiModel)
+            assertEquals("gemini-4.0-flash-tts", snap.remoteModels.geminiTtsModel)
+            assertEquals("models/gemini-4.0-live", snap.remoteModels.geminiLiveModel)
+            assertEquals("claude-haiku-5-5", snap.remoteModels.claudeModel)
+
+            // Verify .apk asset is preferred over checksums.txt and versionCode: 42 is parsed from body
+            val releaseUpdate = requireNotNull(snap.availableUpdate)
+            assertTrue(releaseUpdate.isUpdateAvailable)
+            assertEquals(42, releaseUpdate.latestVersionCode)
+            assertEquals("v1.0.5", releaseUpdate.latestVersionName)
+            assertTrue(releaseUpdate.downloadUrl.endsWith("Bablu-1.0.5.apk"))
+
+            // Save Gemini key while keeping default local preferences; BrainRouter + TtsManager must use OTA remote models
+            repo.keyVault.saveAllKeys(StoredKeysSnapshot(geminiKey = "AIzaOtaDynamicTestKey"))
+            repo.nameStore.setProviders(
+                active = ProviderType.GEMINI,
+                fallback = ProviderType.OPENAI,
+                geminiModel = "gemini-3.8-flash",
+                openAiModel = ProviderType.OPENAI.defaultModel,
+                claudeModel = ProviderType.CLAUDE.defaultModel,
+                customModel = ProviderType.CUSTOM.defaultModel
+            )
+
+            val turn = brainRouter.processUserTurn(
+                userText = "Hello Bablu",
+                inputType = "text",
+                monthlyTokensUsed = 0L
+            )
+            assertEquals("OTA model synced!", turn.replyText)
+            assertTrue(capturedChatPath.contains("/v1beta/models/gemini-4.0-pro-live:generateContent"))
+
+            val ttsOk = tts.tryAutoRealisticOrder(
+                text = "Voice OTA check.",
+                persona = VoicePersona.KORE,
+                rate = 1.0f,
+                keys = StoredKeysSnapshot(geminiKey = "AIzaOtaDynamicTestKey")
+            )
+            assertTrue(ttsOk)
+            assertTrue(capturedTtsPath.contains("/v1beta/models/gemini-4.0-flash-tts:generateContent"))
+        } finally {
+            tts.shutdown()
+            server.stop(0)
             repo.database.close()
         }
     }

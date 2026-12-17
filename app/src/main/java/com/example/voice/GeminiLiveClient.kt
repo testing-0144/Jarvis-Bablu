@@ -28,6 +28,7 @@ class GeminiLiveClient(
     private val apiKey: String,
     private val voice: String = "Kore",
     private val systemPrompt: String = "Tum Bablu ho. Short, natural Hinglish me baat karo.",
+    private val modelName: String = "models/gemini-3.8-live",
     private val onStatus: (String) -> Unit = {}
 ) {
     private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
@@ -82,8 +83,9 @@ class GeminiLiveClient(
                         "voiceConfig",
                         JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", voice))
                     )
+                    val normalizedModel = if (modelName.startsWith("models/")) modelName else "models/$modelName"
                     val setup = JSONObject()
-                        .put("model", "models/gemini-3.8-live")
+                        .put("model", normalizedModel)
                         .put(
                             "generationConfig",
                             JSONObject()
