@@ -45,8 +45,9 @@ object ApiKeyClassifier {
 
     private val envAssignRegex = Regex("^[A-Za-z_][A-Za-z0-9_]{1,40}\\s*=\\s*(.+)$")
     private val embeddedKnownKeyRegex = Regex(
-        "(?<![A-Za-z0-9_-])(" +
+        "(?<![A-Za-z0-9_.-])(" +
             "AIza[0-9A-Za-z_-]{10,}|" +
+            "AQ\\.[0-9A-Za-z_.-]{15,}|" +
             "sk-ant-[0-9A-Za-z_-]{10,}|" +
             "sk-or-(?:v1-)?[0-9A-Za-z_-]{10,}|" +
             "tgp_v1_[0-9A-Za-z_-]{10,}|" +
@@ -110,6 +111,12 @@ object ApiKeyClassifier {
                 providerType = ProviderType.GEMINI,
                 serviceName = "Google Gemini",
                 defaultBaseUrl = "",
+                defaultModel = "gemini-3.8-flash"
+            )
+            k.startsWith("AQ.") -> DetectedProviderSpec(
+                providerType = ProviderType.GEMINI,
+                serviceName = "Google Vertex Express (Gemini)",
+                defaultBaseUrl = "https://aiplatform.googleapis.com",
                 defaultModel = "gemini-3.8-flash"
             )
             k.startsWith("sk-ant-") -> DetectedProviderSpec(

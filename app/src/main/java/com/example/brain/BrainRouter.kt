@@ -51,7 +51,8 @@ class BrainRouter(
     private val geminiBaseUrl: String = "https://generativelanguage.googleapis.com",
     private val openAiBaseUrl: String = "https://api.openai.com/v1",
     private val claudeBaseUrl: String = "https://api.anthropic.com/v1/messages",
-    private val liveOtaConfigManager: LiveOtaConfigManager? = null
+    private val liveOtaConfigManager: LiveOtaConfigManager? = null,
+    private val vertexExpressBaseUrl: String = "https://aiplatform.googleapis.com"
 ) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -401,7 +402,12 @@ class BrainRouter(
         onPartialText: ((String) -> Unit)? = null
     ): ProviderOutcome {
         val cleanModel = model.trim().removePrefix("models/").ifBlank { ProviderType.GEMINI.defaultModel }
-        val modelsToTry = listOf(cleanModel, "gemini-3.8-flash").distinct()
+        val isVertexExpress = ApiKeyClassifier.sanitizeKey(apiKey).startsWith("AQ.")
+        val modelsToTry = if (isVertexExpress) {
+            listOf(cleanModel, "gemini-3.8-flash", "gemini-2.5-flash").distinct()
+        } else {
+            listOf(cleanModel, "gemini-3.8-flash").distinct()
+        }
         var lastFailure: ProviderOutcome.Failure = ProviderOutcome.Failure("Gemini request failed")
 
         for (candidateModel in modelsToTry) {
@@ -431,7 +437,9 @@ class BrainRouter(
     ): ProviderOutcome {
         val sanitizedKey = ApiKeyClassifier.sanitizeKey(apiKey)
         val encodedKey = URLEncoder.encode(sanitizedKey, "UTF-8")
-        val base = geminiBaseUrl.trimEnd('/')
+        val isVertexExpress = sanitizedKey.startsWith("AQ.")
+        val base = if (isVertexExpress) vertexExpressBaseUrl.trimEnd('/') else geminiBaseUrl.trimEnd('/')
+        val modelPrefix = if (isVertexExpress) "v1/publishers/google/models" else "v1beta/models"
         val bodyJson = JSONObject().apply {
             put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
             put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userText)))))
@@ -439,9 +447,10 @@ class BrainRouter(
         }
 
         if (onPartialText != null) {
-            val streamUrl = "$base/v1beta/models/$cleanModel:streamGenerateContent?alt=sse&key=$encodedKey"
-            val streamReq = Request.Builder().url(streamUrl).post(bodyJson.toString().toRequestBody(jsonMedia)).build()
-            httpClient.newCall(streamReq).execute().use { resp ->
+            val streamUrl = "$base/$modelPrefix/$cleanModel:streamGenerateContent?alt=sse&key=$encodedKey"
+            val streamReqBuilder = Request.Builder().url(streamUrl).post(bodyJson.toString().toRequestBody(jsonMedia))
+            if (isVertexExpress) streamReqBuilder.header("x-goog-api-key", sanitizedKey)
+            httpClient.newCall(streamReqBuilder.build()).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val contentType = resp.header("Content-Type").orEmpty().lowercase()
                     if (contentType.contains("text/event-stream")) {
@@ -479,7 +488,7 @@ class BrainRouter(
                                 text = finalStr,
                                 inputTokens = inTok,
                                 outputTokens = outTok.coerceAtLeast(estimateTokens(finalStr)),
-                                providerLabel = ProviderType.GEMINI.label,
+                                providerLabel = if (isVertexExpress) "Vertex Express Gemini" else ProviderType.GEMINI.label,
                                 modelUsed = cleanModel
                             )
                         }
@@ -494,20 +503,27 @@ class BrainRouter(
             }
         }
 
-        val url = "$base/v1beta/models/$cleanModel:generateContent?key=$encodedKey"
-        val req = Request.Builder().url(url).post(bodyJson.toString().toRequestBody(jsonMedia)).build()
-        httpClient.newCall(req).execute().use { resp ->
+        val url = "$base/$modelPrefix/$cleanModel:generateContent?key=$encodedKey"
+        val reqBuilder = Request.Builder().url(url).post(bodyJson.toString().toRequestBody(jsonMedia))
+        if (isVertexExpress) reqBuilder.header("x-goog-api-key", sanitizedKey)
+        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 return ProviderOutcome.Failure("HTTP ${resp.code} ${formatGeminiError(resp.code, extractApiError(raw))}", resp.code)
             }
-            return parseGeminiNonStreamResponse(raw, systemPrompt, userText, cleanModel)
+            return parseGeminiNonStreamResponse(raw, systemPrompt, userText, cleanModel).let { res ->
+                if (res is ProviderOutcome.Success && isVertexExpress) {
+                    res.copy(providerLabel = "Vertex Express Gemini")
+                } else {
+                    res
+                }
+            }
         }
     }
 
     private fun formatGeminiError(httpCode: Int, extracted: String): String {
         return if (httpCode == 400 && extracted.contains("API key not valid", ignoreCase = true)) {
-            "$extracted — Check karein: AI Studio (aistudio.google.com/apikey) se valid 'AIza...' key copy karein (Firebase Web key nahi), ya agar Mistral/DeepSeek/OpenAI key hai toh sahi provider chip select karein."
+            "$extracted — Check karein: AI Studio se 'AIza...' ya Vertex AI Express Mode se active 'AQ....' key copy karein (Firebase Web key nahi)."
         } else {
             extracted
         }

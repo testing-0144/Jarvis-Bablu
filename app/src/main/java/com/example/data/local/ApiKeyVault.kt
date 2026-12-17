@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
+import com.example.brain.ApiKeyClassifier
 import com.example.model.ProviderType
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -68,12 +70,26 @@ class ApiKeyVault(private val context: Context) {
         private val GOOGLE_TTS_KEY = stringPreferencesKey("enc_google_tts_key")
         private val GITHUB_TOKEN_KEY = stringPreferencesKey("enc_github_token")
         private val FALLBACK_AES_KEY = stringPreferencesKey("vault_app_aes_key_b64")
+        fun buildInjectedGeminiKey(): String {
+            val cleaned = ApiKeyClassifier.sanitizeKey(BuildConfig.GEMINI_API_KEY)
+            return if (
+                cleaned.isBlank() ||
+                cleaned == "MY_GEMINI_API_KEY" ||
+                cleaned == "YOUR_API_KEY" ||
+                cleaned.equals("null", ignoreCase = true)
+            ) {
+                ""
+            } else {
+                cleaned
+            }
+        }
     }
 
     val snapshotFlow: Flow<StoredKeysSnapshot> = context.keyVaultDataStore.data.map { prefs ->
         val fbKey = prefs[FALLBACK_AES_KEY]
+        val storedGemini = decrypt(prefs[GEMINI_KEY], fbKey)
         StoredKeysSnapshot(
-            geminiKey = decrypt(prefs[GEMINI_KEY], fbKey),
+            geminiKey = storedGemini.ifBlank { buildInjectedGeminiKey() },
             openAiKey = decrypt(prefs[OPENAI_KEY], fbKey),
             claudeKey = decrypt(prefs[CLAUDE_KEY], fbKey),
             customBaseUrl = decrypt(prefs[CUSTOM_BASE_URL], fbKey),

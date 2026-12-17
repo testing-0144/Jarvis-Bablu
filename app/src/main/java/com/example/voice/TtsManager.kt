@@ -48,7 +48,8 @@ class TtsManager(
     private val geminiBaseUrl: String = "https://generativelanguage.googleapis.com",
     private val openAiBaseUrl: String = "https://api.openai.com/v1",
     private val elevenLabsBaseUrl: String = "https://api.elevenlabs.io/v1",
-    private val liveOtaConfigManager: LiveOtaConfigManager? = null
+    private val liveOtaConfigManager: LiveOtaConfigManager? = null,
+    private val vertexExpressBaseUrl: String = "https://aiplatform.googleapis.com"
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val http = OkHttpClient.Builder()
@@ -331,12 +332,18 @@ class TtsManager(
         persona: VoicePersona
     ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val encodedKey = URLEncoder.encode(apiKey.trim(), "UTF-8")
-            val base = geminiBaseUrl.trimEnd('/')
+            val cleanKey = apiKey.trim()
+            val encodedKey = URLEncoder.encode(cleanKey, "UTF-8")
+            val isVertexExpress = cleanKey.startsWith("AQ.")
+            val base = if (isVertexExpress) vertexExpressBaseUrl.trimEnd('/') else geminiBaseUrl.trimEnd('/')
             val remoteTtsModel = liveOtaConfigManager?.currentState()?.remoteModels?.geminiTtsModel
                 ?.trim()?.removePrefix("models/")?.takeIf { it.isNotBlank() }
                 ?: "gemini-3.8-flash-tts"
-            val url = "$base/v1beta/models/$remoteTtsModel:generateContent?key=$encodedKey"
+            val url = if (isVertexExpress) {
+                "$base/v1/publishers/google/models/$remoteTtsModel:generateContent?key=$encodedKey"
+            } else {
+                "$base/v1beta/models/$remoteTtsModel:generateContent?key=$encodedKey"
+            }
             val bodyJson = JSONObject().apply {
                 put(
                     "contents",
@@ -367,10 +374,13 @@ class TtsManager(
                 )
             }
 
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(url)
                 .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
+            if (isVertexExpress) {
+                reqBuilder.header("x-goog-api-key", cleanKey)
+            }
+            val req = reqBuilder.build()
 
             http.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()

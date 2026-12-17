@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.Close
@@ -55,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -103,6 +105,8 @@ fun ModelsAndKeysSection(
     onRunVideoBreakdown: (String) -> Unit
 ) {
     val ext = LocalBabluColors.current
+    val clipboard = LocalClipboardManager.current
+    val hasBuildSecret = remember { com.example.data.local.ApiKeyVault.buildInjectedGeminiKey().isNotBlank() }
     var active by remember(prefs.activeProvider) { mutableStateOf(prefs.activeProvider) }
     var fallback by remember(prefs.fallbackProvider) { mutableStateOf(prefs.fallbackProvider) }
     var geminiModel by remember(prefs.geminiModel) { mutableStateOf(prefs.geminiModel) }
@@ -251,10 +255,17 @@ fun ModelsAndKeysSection(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Quick Setup: Koi Bhi API Key Paste Karein", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 Text(
-                    text = "Gemini (AIza...), OpenAI (sk-...), Groq (gsk_...), OpenRouter (sk-or-...), Claude (sk-ant-...), xAI (xai-...), DeepSeek ya Mistral — key paste karein, endpoint auto-detect ho jayega.",
+                    text = "Gemini (AIza... / Vertex Express AQ...), OpenAI (sk-...), Groq (gsk_...), OpenRouter (sk-or-...), Claude (sk-ant-...), DeepSeek ya Mistral — paste tap karein, endpoint auto-detect ho jayega.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (hasBuildSecret) {
+                    Text(
+                        text = "AI Studio Secret (GEMINI_API_KEY) active — test karne ke baad AI Studio Secrets panel se kabhi bhi hata sakte hain.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ext.success
+                    )
+                }
 
                 val savedSummary = remember(storedKeys, prefs.activeProvider) {
                     val activeSavedKey = when (prefs.activeProvider) {
@@ -331,11 +342,23 @@ fun ModelsAndKeysSection(
                         quickValidationError = null
                     },
                     label = { Text("Paste ANY API Key") },
-                    placeholder = { Text("AIza... / sk-... / gsk_... / sk-or-...") },
+                    placeholder = { Text("AIza... / AQ.... / sk-... / gsk_...") },
                     visualTransformation = vis,
                     singleLine = true,
                     trailingIcon = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    val clip = clipboard.getText()?.text.orEmpty()
+                                    if (clip.isNotBlank()) {
+                                        universalKeyInput = clip
+                                        quickValidationError = null
+                                    }
+                                },
+                                modifier = Modifier.testTag("paste_universal_api_key_button")
+                            ) {
+                                Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste API key from clipboard")
+                            }
                             if (universalKeyInput.isNotEmpty()) {
                                 IconButton(onClick = {
                                     universalKeyInput = ""
@@ -561,7 +584,22 @@ fun ModelsAndKeysSection(
                     }
                 }
 
-                OutlinedTextField(value = geminiKey, onValueChange = { geminiKey = it }, label = { Text("Gemini API Key") }, visualTransformation = vis, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = geminiKey,
+                    onValueChange = { geminiKey = it },
+                    label = { Text("Gemini / Vertex Express API Key") },
+                    visualTransformation = vis,
+                    singleLine = true,
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            val clip = clipboard.getText()?.text.orEmpty()
+                            if (clip.isNotBlank()) geminiKey = clip
+                        }) {
+                            Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste Gemini API key")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
                 OutlinedTextField(value = geminiModel, onValueChange = { geminiModel = it }, label = { Text("Gemini Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
                 OutlinedTextField(value = openAiKey, onValueChange = { openAiKey = it }, label = { Text("OpenAI API Key") }, visualTransformation = vis, singleLine = true, modifier = Modifier.fillMaxWidth())

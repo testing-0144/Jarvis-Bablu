@@ -56,6 +56,10 @@ class UniversalApiKeyTest {
         assertEquals("Together AI", ApiKeyClassifier.detect("tgp_v1_abcdef123456")?.serviceName)
         assertEquals("Fireworks AI", ApiKeyClassifier.detect("fw_abcdef123456")?.serviceName)
         assertEquals("SambaNova", ApiKeyClassifier.detect("12345678-1234-1234-1234-1234567890ab")?.serviceName)
+        val aqSpec = ApiKeyClassifier.detect("GEMINI_API_KEY=\"AQ.TestVertexExpressKey123456\"")
+        assertEquals("Google Vertex Express (Gemini)", aqSpec?.serviceName)
+        assertEquals(ProviderType.GEMINI, aqSpec?.providerType)
+        assertEquals("AQ.TestVertexExpressKey123456", ApiKeyClassifier.sanitizeKey("My key: AQ.TestVertexExpressKey123456"))
     }
 
     @Test
@@ -213,6 +217,49 @@ class UniversalApiKeyTest {
             assertTrue(hitModels.any { it.contains("gemini-99-unknown") })
             assertTrue(hitModels.any { it.contains("gemini-3.8-flash") })
             assertFalse(hitModels.any { it.contains("gemini-2.0-flash") })
+        } finally {
+            server.stop(0)
+            repo.database.close()
+        }
+    }
+
+    @Test
+    fun `vertex express AQ key routes to publishers google endpoint with x-goog-api-key header`() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        enableNetworkCapabilities(context)
+        val repo = BabluRepository(context)
+        val saf = SafFileAssistant(context)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+
+        var capturedPath = ""
+        var capturedHeader = ""
+        server.createContext("/v1/publishers/google/models/") { exchange ->
+            capturedPath = exchange.requestURI.path
+            capturedHeader = exchange.requestHeaders.getFirst("x-goog-api-key").orEmpty()
+            val ok = JSONObject().apply {
+                put("candidates", JSONArray().put(
+                    JSONObject().put("content", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "LIVE OK"))))
+                ))
+                put("usageMetadata", JSONObject().put("promptTokenCount", 9).put("candidatesTokenCount", 3))
+            }.toString()
+            val bytes = ok.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+
+        try {
+            assertEquals("", com.example.data.local.ApiKeyVault.buildInjectedGeminiKey())
+            repo.keyVault.saveAllKeys(StoredKeysSnapshot(geminiKey = "AQ.UnitTestVertexKey123456"))
+            val base = "http://127.0.0.1:${server.address.port}"
+            val router = BrainRouter(context, repo, saf, vertexExpressBaseUrl = base)
+            val probe = router.runLiveApiProbe()
+            assertTrue(probe.isSuccess)
+            val telemetry = probe.getOrThrow()
+            assertEquals("Vertex Express Gemini", telemetry.providerLabel)
+            assertTrue(capturedPath.contains("/v1/publishers/google/models/"))
+            assertEquals("AQ.UnitTestVertexKey123456", capturedHeader)
         } finally {
             server.stop(0)
             repo.database.close()
